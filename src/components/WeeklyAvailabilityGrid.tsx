@@ -231,15 +231,20 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
     summary: DayMatchSummary
   ) => {
     const existing = state.approvals[day];
+    const nextStatus: ApprovalStatus = existing.status === status ? 'pending' : status;
     const chosenSlot =
-      status === 'ready'
+      nextStatus === 'ready'
         ? existing.approvedSlot || summary.fullMatchSlots[0] || summary.bestSlot || ''
-        : existing.approvedSlot;
+        : nextStatus === 'pending'
+          ? ''
+          : existing.approvedSlot;
     onUpdateApproval(
       day,
-      status,
+      nextStatus,
       chosenSlot,
-      existing.approverName || defaultApproverName || 'ผู้อนุมัติ',
+      nextStatus === 'pending'
+        ? ''
+        : existing.approverName || defaultApproverName || 'ผู้อนุมัติ',
       existing.note
     );
   };
@@ -761,9 +766,14 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
                       <button
                         type="button"
                         onClick={() => handleQuickApproveStatus(day.key, 'ready', summary)}
+                        title={
+                          approval.status === 'ready'
+                            ? 'คลิกซ้ำเพื่อยกเลิกสถานะพร้อมนัดหมาย'
+                            : 'ยืนยันว่าพร้อมนัดหมาย'
+                        }
                         className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
                           approval.status === 'ready'
-                            ? 'bg-emerald-700 text-white'
+                            ? 'bg-emerald-700 text-white hover:bg-emerald-800'
                             : 'border border-slate-200 bg-white text-slate-700 hover:bg-emerald-50 hover:text-emerald-800'
                         }`}
                       >
@@ -772,9 +782,14 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
                       <button
                         type="button"
                         onClick={() => handleQuickApproveStatus(day.key, 'unavailable', summary)}
+                        title={
+                          approval.status === 'unavailable'
+                            ? 'คลิกซ้ำเพื่อยกเลิกสถานะยังไม่พร้อม'
+                            : 'ระบุว่ายังไม่พร้อมนัดหมาย'
+                        }
                         className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
                           approval.status === 'unavailable'
-                            ? 'bg-red-700 text-white'
+                            ? 'bg-red-700 text-white hover:bg-red-800'
                             : 'border border-slate-200 bg-white text-slate-700 hover:bg-red-50 hover:text-red-800'
                         }`}
                       >
