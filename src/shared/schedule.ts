@@ -3,6 +3,7 @@ export type DayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
 export type MemberId = string;
 
 export type TimeSlotId =
+  | '07:00-08:00'
   | '08:00-09:00'
   | '09:00-10:00'
   | '10:00-11:00'
@@ -11,7 +12,8 @@ export type TimeSlotId =
   | '13:00-14:00'
   | '14:00-15:00'
   | '15:00-16:00'
-  | '16:00-17:00';
+  | '16:00-17:00'
+  | '17:00-18:00';
 
 export type ApprovalStatus = 'ready' | 'pending' | 'unavailable';
 
@@ -41,7 +43,7 @@ export interface TeamMember {
 
 export interface DayApproval {
   status: ApprovalStatus;
-  approvedSlot: TimeSlotId | '';
+  approvedSlot: string;
   approverName: string;
   note: string;
   updatedAt: string | null;
@@ -96,6 +98,7 @@ export const DAYS: DayConfig[] = [
 ];
 
 export const TIME_SLOTS: TimeSlotConfig[] = [
+  { id: '07:00-08:00', start: '07:00', end: '08:00', label: '07:00 - 08:00 น.' },
   { id: '08:00-09:00', start: '08:00', end: '09:00', label: '08:00 - 09:00 น.' },
   { id: '09:00-10:00', start: '09:00', end: '10:00', label: '09:00 - 10:00 น.' },
   { id: '10:00-11:00', start: '10:00', end: '11:00', label: '10:00 - 11:00 น.' },
@@ -105,6 +108,7 @@ export const TIME_SLOTS: TimeSlotConfig[] = [
   { id: '14:00-15:00', start: '14:00', end: '15:00', label: '14:00 - 15:00 น.' },
   { id: '15:00-16:00', start: '15:00', end: '16:00', label: '15:00 - 16:00 น.' },
   { id: '16:00-17:00', start: '16:00', end: '17:00', label: '16:00 - 17:00 น.' },
+  { id: '17:00-18:00', start: '17:00', end: '18:00', label: '17:00 - 18:00 น.' },
 ];
 
 export const APPROVAL_STATUS_META: Record<
@@ -268,7 +272,7 @@ export function normalizeWorkspaceState(raw: WorkspaceState): WorkspaceState {
     if (oldAppr) {
       approvals[day.key] = {
         status: isValidApprovalStatus(oldAppr.status) ? oldAppr.status : 'pending',
-        approvedSlot: isValidTimeSlotId(oldAppr.approvedSlot) ? oldAppr.approvedSlot : '',
+        approvedSlot: serializeApprovedSlots(parseApprovedSlots(oldAppr.approvedSlot)),
         approverName: typeof oldAppr.approverName === 'string' ? oldAppr.approverName : '',
         note: typeof oldAppr.note === 'string' ? oldAppr.note : '',
         updatedAt: typeof oldAppr.updatedAt === 'string' ? oldAppr.updatedAt : null,
@@ -373,6 +377,49 @@ export function isValidDayKey(value: unknown): value is DayKey {
 
 export function isValidTimeSlotId(value: unknown): value is TimeSlotId {
   return typeof value === 'string' && TIME_SLOTS.some((t) => t.id === value);
+}
+
+export function parseApprovedSlots(raw: unknown): TimeSlotId[] {
+  if (Array.isArray(raw)) {
+    const valid = new Set(raw.filter((item): item is TimeSlotId => isValidTimeSlotId(item)));
+    return TIME_SLOTS.filter((t) => valid.has(t.id)).map((t) => t.id);
+  }
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const parts = raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item): item is TimeSlotId => isValidTimeSlotId(item));
+  const valid = new Set(parts);
+  return TIME_SLOTS.filter((t) => valid.has(t.id)).map((t) => t.id);
+}
+
+export function serializeApprovedSlots(slots: TimeSlotId[]): string {
+  if (!Array.isArray(slots) || slots.length === 0) return '';
+  const valid = new Set(slots.filter((item): item is TimeSlotId => isValidTimeSlotId(item)));
+  return TIME_SLOTS.filter((t) => valid.has(t.id))
+    .map((t) => t.id)
+    .join(',');
+}
+
+export function formatApprovedSlotsThai(raw: unknown): string {
+  const slots = parseApprovedSlots(raw);
+  if (slots.length === 0) return '';
+  if (slots.length === TIME_SLOTS.length) return '07:00–18:00 น. (ทั้งวัน)';
+
+  const slotSet = new Set(slots);
+  const ranges: Array<{ start: string; end: string }> = [];
+
+  for (const slot of TIME_SLOTS) {
+    if (!slotSet.has(slot.id)) continue;
+    const prev = ranges[ranges.length - 1];
+    if (prev && prev.end === slot.start) {
+      prev.end = slot.end;
+    } else {
+      ranges.push({ start: slot.start, end: slot.end });
+    }
+  }
+
+  return `${ranges.map((r) => `${r.start}–${r.end}`).join(', ')} น.`;
 }
 
 export function isValidMemberId(value: unknown): value is MemberId {

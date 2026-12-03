@@ -24,6 +24,7 @@ import {
   computeDaySummaries,
   createDefaultMembers,
   createInitialWorkspaceState,
+  formatApprovedSlotsThai,
   formatWeekRangeThai,
   getMondayIso,
   sanitizeRoomId,
@@ -322,7 +323,7 @@ export default function App() {
 
   const syncLabel =
     syncMode === 'cloud-synced'
-      ? 'ซิงค์เรียลไทม์อัตโนมัติ (คลาวด์ + บันทึกในเว็บ)'
+      ? 'ซิงค์เรียลไทม์อัตโนมัติ'
       : syncMode === 'connecting'
         ? 'กำลังเชื่อมต่อซิงค์เรียลไทม์...'
         : 'ออฟไลน์ — บันทึกในเว็บชั่วคราว';
@@ -406,7 +407,7 @@ export default function App() {
               <span aria-hidden="true">·</span>
               <span>สมาชิก {totalMembers} คน</span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono-tabular">08:00 – 17:00 น.</span>
+              <span className="font-mono-tabular">07:00 – 18:00 น.</span>
               <span aria-hidden="true">·</span>
               <span>จันทร์ – อาทิตย์</span>
               <span aria-hidden="true">·</span>
@@ -463,7 +464,7 @@ export default function App() {
               ) : (
                 <Share2 className="h-3.5 w-3.5" />
               )}
-              <span>{copiedRoomLink ? 'คัดลอกลิงก์แล้ว' : 'คัดลอกลิงก์ทีมนี้ (เรียลไทม์)'}</span>
+              <span>{copiedRoomLink ? 'คัดลอกลิงก์แล้ว' : 'คัดลอกลิงก์ทีมนี้'}</span>
             </button>
 
             <button
@@ -567,10 +568,10 @@ export default function App() {
             <div className="mt-1 truncate text-xs text-slate-600">
               {approvedDays.length > 0
                 ? `${approvedDays
-                    .map(
-                      (d) =>
-                        `${d.shortLabel}${d.approval.approvedSlot ? ` ${d.approval.approvedSlot}` : ''}`
-                    )
+                    .map((d) => {
+                      const formatted = formatApprovedSlotsThai(d.approval.approvedSlot);
+                      return `${d.shortLabel}${formatted ? ` ${formatted}` : ''}`;
+                    })
                     .join(' · ')}`
                 : APPROVAL_STATUS_META.pending.label}
             </div>
@@ -617,6 +618,8 @@ export default function App() {
             summaries={summaries}
             totalMembers={totalMembers}
             defaultApproverName="ผู้อนุมัติ"
+            isApprover={activeActor === 'approver'}
+            onSwitchToApprover={() => setActiveActor('approver')}
             onUpdateApproval={updateApproval}
           />
         )}

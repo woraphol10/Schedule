@@ -21,7 +21,9 @@ import {
   MAX_MEMBERS,
   MIN_MEMBERS,
   normalizeWorkspaceState,
+  parseApprovedSlots,
   sanitizeRoomId,
+  serializeApprovedSlots,
   TIME_SLOTS,
 } from '../shared/schedule.ts';
 import type {
@@ -551,14 +553,15 @@ export function usePortableWorkspace(
     (
       day: DayKey,
       status: ApprovalStatus,
-      approvedSlot: TimeSlotId | '',
+      approvedSlot: string,
       approverName: string,
       note: string
     ) => {
       const prev = stateRef.current;
+      const normalizedSlot = serializeApprovedSlots(parseApprovedSlots(approvedSlot));
       const nextApproval: DayApproval = {
         status,
-        approvedSlot,
+        approvedSlot: normalizedSlot,
         approverName: approverName.trim().slice(0, 60),
         note: note.trim().slice(0, 200),
         updatedAt: new Date().toISOString(),

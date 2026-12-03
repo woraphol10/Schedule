@@ -10,7 +10,9 @@ import {
   isValidTimeSlotId,
   MAX_MEMBERS,
   MIN_MEMBERS,
+  parseApprovedSlots,
   sanitizeRoomId,
+  serializeApprovedSlots,
   TIME_SLOTS,
 } from '../shared/schedule.ts';
 import type {
@@ -178,7 +180,7 @@ export function decodeWorkspaceSnapshot(hashString: string): WorkspaceState | nu
         if (!entry) continue;
         approvals[day.key] = {
           status: isValidApprovalStatus(entry.s) ? entry.s : 'pending',
-          approvedSlot: isValidTimeSlotId(entry.t) ? entry.t : '',
+          approvedSlot: serializeApprovedSlots(parseApprovedSlots(entry.t)),
           approverName: typeof entry.by === 'string' ? entry.by.slice(0, 60) : '',
           note: typeof entry.note === 'string' ? entry.note.slice(0, 200) : '',
           updatedAt: typeof entry.at === 'string' ? entry.at : null,
