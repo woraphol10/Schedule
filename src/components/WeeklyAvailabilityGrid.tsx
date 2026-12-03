@@ -258,76 +258,93 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
   return (
     <section className="space-y-4">
       {/* Actor & Member Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="mr-1 text-xs font-medium text-slate-500">
-            เลือกผู้ใช้งาน ({totalMembers} คน):
-          </span>
-          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
-            {state.members.map((member, idx) => {
-              const isActive = activeActor === member.id;
-              const palette = getMemberColor(idx);
-              return (
-                <button
-                  key={member.id}
-                  type="button"
-                  onClick={() => onChangeActor(member.id)}
-                  className={`inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    isActive
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <span className={`h-2 w-2 rounded-full ${palette.dot}`} />
-                  <span>{member.name}</span>
-                </button>
-              );
-            })}
+      <div className="rounded-xl border-2 border-blue-300 bg-blue-50/60 px-4 py-3.5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-display text-sm font-bold text-slate-900">
+              ขั้นตอนที่ 1: เลือกชื่อผู้ใช้งานก่อนลงเวลา ({totalMembers} คน)
+            </span>
+            <span className="text-slate-300" aria-hidden="true">
+              ·
+            </span>
+            <span className="font-semibold text-blue-800">
+              {activeMember
+                ? `กำลังลงเวลาในนาม: ${activeMember.name}`
+                : activeActor === 'approver'
+                  ? 'กำลังใช้งานในโหมด: ผู้อนุมัติ'
+                  : 'กำลังดูโหมด: ภาพรวมทีม'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {activeMember && (
+              <button
+                type="button"
+                onClick={() => onRequestClear('member-availability', activeMember.id)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 whitespace-nowrap shrink-0"
+              >
+                <Eraser className="h-3.5 w-3.5" />
+                <span>ล้างเวลาว่างของ {activeMember.shortLabel}</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => onChangeActor('approver')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                activeActor === 'approver'
-                  ? 'bg-emerald-700 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              onClick={() => setEditingMembers((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span>ผู้อนุมัติ</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeActor('overview')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                activeActor === 'overview'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" />
-              <span>ภาพรวมทีม</span>
+              <UserCog className="h-3.5 w-3.5 text-blue-600" />
+              <span>จัดการสมาชิก ({totalMembers} คน)</span>
             </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {activeMember && (
-            <button
-              type="button"
-              onClick={() => onRequestClear('member-availability', activeMember.id)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 whitespace-nowrap shrink-0"
-            >
-              <Eraser className="h-3.5 w-3.5" />
-              <span>ล้างเวลาว่างของ {activeMember.shortLabel}</span>
-            </button>
-          )}
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-lg border border-blue-200/80 bg-white/90 p-1.5">
+          {state.members.map((member, idx) => {
+            const isActive = activeActor === member.id;
+            const palette = getMemberColor(idx);
+            return (
+              <button
+                key={member.id}
+                type="button"
+                onClick={() => onChangeActor(member.id)}
+                className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  isActive
+                    ? 'bg-blue-600 text-white shadow-xs ring-2 ring-blue-600/20'
+                    : 'border border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50/50 hover:text-slate-900'
+                }`}
+              >
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    isActive ? 'bg-white' : palette.dot
+                  }`}
+                />
+                <span>{member.name}</span>
+              </button>
+            );
+          })}
           <button
             type="button"
-            onClick={() => setEditingMembers((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+            onClick={() => onChangeActor('approver')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeActor === 'approver'
+                ? 'bg-emerald-700 text-white shadow-xs ring-2 ring-emerald-700/20'
+                : 'border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/60 hover:text-slate-900'
+            }`}
           >
-            <UserCog className="h-3.5 w-3.5" />
-            <span>จัดการสมาชิก ({totalMembers} คน)</span>
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>ผู้อนุมัติ</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeActor('overview')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeActor === 'overview'
+                ? 'bg-slate-900 text-white shadow-xs ring-2 ring-slate-900/20'
+                : 'border border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>ภาพรวมทีม</span>
           </button>
         </div>
       </div>

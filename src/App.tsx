@@ -332,14 +332,6 @@ export default function App() {
       {/* Top Bar: 3 balanced zones separated by gap-8 */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-8 px-4 py-3.5 sm:px-6 lg:px-8">
-          {/* Zone 1: Brand Wordmark */}
-          <a
-            href={window.location.pathname || '/'}
-            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-          >
-            TeamSync
-          </a>
-
           {/* Zone 2: Navigation */}
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
             <button
