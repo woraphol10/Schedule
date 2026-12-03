@@ -134,6 +134,7 @@ export default function App() {
 
   // Persist current team bookmark in localStorage
   useEffect(() => {
+    if (state.roomId !== activeRoomId) return;
     setSavedTeams((prev) => {
       const idx = prev.findIndex((t) => t.roomId === state.roomId);
       let next: SavedTeamBookmark[];
@@ -152,7 +153,7 @@ export default function App() {
       }
       return next;
     });
-  }, [state.roomId, state.teamName]);
+  }, [state.roomId, state.teamName, activeRoomId]);
 
   // Keep activeActor valid when members change
   useEffect(() => {
@@ -221,6 +222,40 @@ export default function App() {
         // ignore
       }
       return next;
+    });
+  };
+
+  const handleDeleteSavedTeam = (roomIdToDelete: string) => {
+    const safeId = sanitizeRoomId(roomIdToDelete);
+    const remaining = savedTeams.filter((t) => t.roomId !== safeId);
+    if (remaining.length === 0) return;
+
+    const deletedName = savedTeams.find((t) => t.roomId === safeId)?.teamName ?? safeId;
+
+    try {
+      const wsPrefix = `teamsync_ws_v3::${safeId}::`;
+      for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
+        const key = window.localStorage.key(i);
+        if (key && (key.startsWith(wsPrefix) || key === `teamsync_profile_v3::${safeId}`)) {
+          window.localStorage.removeItem(key);
+        }
+      }
+      window.localStorage.setItem(SAVED_TEAMS_KEY, JSON.stringify(remaining));
+    } catch {
+      // ignore storage failure
+    }
+
+    setSavedTeams(remaining);
+
+    if (activeRoomId === safeId) {
+      const fallback = remaining[0];
+      setActiveRoomId(fallback.roomId);
+      syncUrlParams(fallback.roomId, weekStart);
+    }
+
+    setBanner({
+      type: 'success',
+      text: `ลบทีม "${deletedName}" ออกจากรายการที่บันทึกไว้เรียบร้อยแล้ว`,
     });
   };
 
@@ -637,6 +672,7 @@ export default function App() {
         }}
         onCreateTeam={handleCreateTeamWithState}
         onCreatedNewTeam={handleCreatedNewTeam}
+        onDeleteSavedTeam={handleDeleteSavedTeam}
         onRequestClear={(scope) => openClearConfirm(scope)}
       />
 
