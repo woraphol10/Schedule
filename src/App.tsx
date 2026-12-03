@@ -1,14 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   Calendar,
+  Check,
   ChevronLeft,
   ChevronRight,
   Copy,
   Eraser,
   Layers,
-  Loader2,
-  LogOut,
   Share2,
   Trash2,
   Users,
@@ -20,32 +18,45 @@ import { TeamWorkspaceModal } from './components/TeamWorkspaceModal.tsx';
 import type { SavedTeamBookmark } from './components/TeamWorkspaceModal.tsx';
 import { WeeklyAvailabilityGrid } from './components/WeeklyAvailabilityGrid.tsx';
 import type { ActiveActor } from './components/WeeklyAvailabilityGrid.tsx';
-import { useFirestoreWorkspace } from './hooks/useFirestoreWorkspace.ts';
-import { signInWithGoogle, signOutFirebase, subscribeAuth } from './lib/firebase.ts';
+import { usePortableWorkspace } from './hooks/usePortableWorkspace.ts';
+import {
+  buildTeamRoomLink,
+  buildTeamSnapshotLink,
+  decodeWorkspaceSnapshot,
+} from './lib/shareSnapshot.ts';
 import {
   addDaysIso,
   APPROVAL_STATUS_META,
   computeDaySummaries,
+  createDefaultMembers,
+  createInitialWorkspaceState,
   formatWeekRangeThai,
   getMondayIso,
   sanitizeRoomId,
 } from './shared/schedule.ts';
-import type { ClearScope, MemberId } from './shared/schedule.ts';
+import type { ClearScope, MemberId, WorkspaceState } from './shared/schedule.ts';
 
 type ActiveTab = 'schedule' | 'matches';
 
-const SAVED_TEAMS_KEY = 'teamsync_saved_teams_v2';
+const DEFAULT_ROOM_ID = 'team-default';
+const DEFAULT_TEAM_NAME = 'ทีมหลักของฉัน';
+const SAVED_TEAMS_KEY = 'teamsync_saved_teams_v3';
 
-function getUrlRoomParam(): string | null {
+function getInitialRoomId(): string {
   const params = new URLSearchParams(window.location.search);
   const raw = params.get('team') ?? params.get('room');
-  return raw ? sanitizeRoomId(raw) : null;
+  if (raw) return sanitizeRoomId(raw);
+  const snap = decodeWorkspaceSnapshot(window.location.hash);
+  if (snap?.roomId) return snap.roomId;
+  return DEFAULT_ROOM_ID;
 }
 
 function getInitialWeekStart(): string {
   const params = new URLSearchParams(window.location.search);
   const w = params.get('week');
   if (w && /^\d{4}-\d{2}-\d{2}$/.test(w)) return w;
+  const snap = decodeWorkspaceSnapshot(window.location.hash);
+  if (snap?.weekStart) return snap.weekStart;
   return getMondayIso();
 }
 
@@ -53,50 +64,37 @@ function loadSavedTeams(): SavedTeamBookmark[] {
   try {
     const raw = window.localStorage.getItem(SAVED_TEAMS_KEY);
     const parsed = raw ? (JSON.parse(raw) as SavedTeamBookmark[]) : [];
-    return Array.isArray(parsed)
-      ? parsed.filter((item) => item && typeof item.roomId === 'string' && typeof item.teamName === 'string')
+    const list = Array.isArray(parsed)
+      ? parsed.filter(
+          (item) => item && typeof item.roomId === 'string' && typeof item.teamName === 'string'
+        )
       : [];
+    if (!list.some((t) => t.roomId === DEFAULT_ROOM_ID)) {
+      return [{ roomId: DEFAULT_ROOM_ID, teamName: DEFAULT_TEAM_NAME }, ...list];
+    }
+    return list;
   } catch {
-    return [];
+    return [{ roomId: DEFAULT_ROOM_ID, teamName: DEFAULT_TEAM_NAME }];
   }
 }
 
 export default function App() {
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [isSigningIn, setIsSigningIn] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-
-  const [explicitRoomId, setExplicitRoomId] = useState<string | null>(getUrlRoomParam);
+  const [activeRoomId, setActiveRoomId] = useState<string>(getInitialRoomId);
   const [weekStart, setWeekStart] = useState<string>(getInitialWeekStart);
   const [activeTab, setActiveTab] = useState<ActiveTab>('schedule');
   const [activeActor, setActiveActor] = useState<ActiveActor>('m1');
 
-  const [localSavedTeams, setLocalSavedTeams] = useState<SavedTeamBookmark[]>(loadSavedTeams);
+  const [savedTeams, setSavedTeams] = useState<SavedTeamBookmark[]>(loadSavedTeams);
   const [isTeamModalOpen, setIsTeamModalOpen] = useState(false);
   const [clearRequest, setClearRequest] = useState<ClearConfirmRequest | null>(null);
+  const [copiedMode, setCopiedMode] = useState<'snapshot' | 'room' | null>(null);
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-
-  useEffect(() => {
-    const unsub = subscribeAuth((nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-    });
-    return unsub;
-  }, []);
-
-  const activeRoomId = useMemo(() => {
-    if (explicitRoomId) return explicitRoomId;
-    if (user) return `team_${user.uid}`;
-    return 'team-preview';
-  }, [explicitRoomId, user]);
 
   const {
     state,
-    syncStatus,
-    isLoading,
-    roomError,
-    ownedTeams,
+    syncMode,
+    importedSnapshotNotice,
+    dismissSnapshotNotice,
     toggleAvailability,
     bulkSetAvailability,
     updateApproval,
@@ -104,31 +102,19 @@ export default function App() {
     renameTeam,
     clearWorkspace,
     createNewTeam,
-  } = useFirestoreWorkspace(user, authReady, activeRoomId, weekStart);
+  } = usePortableWorkspace(activeRoomId, weekStart, activeActor);
 
-  // Merge Firestore owned teams + local bookmarked teams (from shared links)
-  const mergedTeams = useMemo(() => {
-    const map = new Map<string, SavedTeamBookmark>();
-    for (const t of ownedTeams) {
-      map.set(t.roomId, t);
-    }
-    for (const t of localSavedTeams) {
-      if (!map.has(t.roomId)) {
-        map.set(t.roomId, t);
-      }
-    }
-    if (user && !map.has(`team_${user.uid}`)) {
-      map.set(`team_${user.uid}`, { roomId: `team_${user.uid}`, teamName: 'ทีมหลักของฉัน' });
-    }
-    if (state.roomId && !roomError) {
-      map.set(state.roomId, { roomId: state.roomId, teamName: state.teamName });
-    }
-    return Array.from(map.values());
-  }, [ownedTeams, localSavedTeams, user, state.roomId, state.teamName, roomError]);
-
+  // Persist current team bookmark & friendly default name for main team
   useEffect(() => {
-    if (!user || !state.roomId || roomError) return;
-    setLocalSavedTeams((prev) => {
+    if (
+      state.roomId === DEFAULT_ROOM_ID &&
+      state.teamName === `ทีม ${DEFAULT_ROOM_ID}`
+    ) {
+      renameTeam(DEFAULT_TEAM_NAME);
+      return;
+    }
+
+    setSavedTeams((prev) => {
       const idx = prev.findIndex((t) => t.roomId === state.roomId);
       let next: SavedTeamBookmark[];
       if (idx >= 0) {
@@ -146,9 +132,9 @@ export default function App() {
       }
       return next;
     });
-  }, [user, state.roomId, state.teamName, roomError]);
+  }, [state.roomId, state.teamName, renameTeam]);
 
-  // Keep activeActor valid if members list changes
+  // Keep activeActor valid when members change
   useEffect(() => {
     if (
       activeActor !== 'approver' &&
@@ -179,39 +165,16 @@ export default function App() {
     url.searchParams.set('team', nextRoomId);
     url.searchParams.delete('room');
     url.searchParams.set('week', nextWeekStart);
+    url.hash = '';
     window.history.replaceState({}, '', url.toString());
-  };
-
-  const handleSignIn = async () => {
-    setIsSigningIn(true);
-    setAuthError(null);
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('auth/unauthorized-domain')) {
-        setAuthError(
-          `โดเมนนี้ (${window.location.hostname}) ยังไม่ได้เพิ่มใน Authorized domains ของ Firebase Authentication`
-        );
-      } else {
-        setAuthError(`เข้าสู่ระบบไม่สำเร็จ: ${msg}`);
-      }
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    await signOutFirebase();
-    setBanner(null);
   };
 
   const handleSwitchTeam = (nextRoomId: string, nextTeamName?: string) => {
     const safeId = sanitizeRoomId(nextRoomId);
-    setExplicitRoomId(safeId);
+    setActiveRoomId(safeId);
     syncUrlParams(safeId, weekStart);
     if (nextTeamName) {
-      setLocalSavedTeams((prev) => {
+      setSavedTeams((prev) => {
         if (prev.some((t) => t.roomId === safeId)) return prev;
         const next = [...prev, { roomId: safeId, teamName: nextTeamName }];
         try {
@@ -229,7 +192,7 @@ export default function App() {
   };
 
   const handleCreatedNewTeam = (newRoomId: string, newTeamName: string) => {
-    setLocalSavedTeams((prev) => {
+    setSavedTeams((prev) => {
       if (prev.some((t) => t.roomId === newRoomId)) return prev;
       const next = [...prev, { roomId: newRoomId, teamName: newTeamName }];
       try {
@@ -241,19 +204,41 @@ export default function App() {
     });
   };
 
+  const handleCreateTeamWithState = async (
+    teamName: string,
+    memberCount: number
+  ): Promise<{ roomId: string; teamName: string; initialState: WorkspaceState }> => {
+    const created = await createNewTeam(teamName, memberCount);
+    const initialState = createInitialWorkspaceState(
+      created.roomId,
+      weekStart,
+      created.teamName,
+      createDefaultMembers(memberCount)
+    );
+    return { ...created, initialState };
+  };
+
   const handleShiftWeek = (deltaDays: number) => {
     const next = deltaDays === 0 ? getMondayIso() : addDaysIso(weekStart, deltaDays);
     setWeekStart(next);
     syncUrlParams(activeRoomId, next);
   };
 
-  const handleCopyShareLink = async () => {
-    const shareUrl = `${window.location.origin}/?team=${encodeURIComponent(activeRoomId)}&week=${encodeURIComponent(weekStart)}`;
+  const handleCopyShareLink = async (mode: 'snapshot' | 'room') => {
+    const shareUrl =
+      mode === 'snapshot'
+        ? buildTeamSnapshotLink(state)
+        : buildTeamRoomLink(activeRoomId, weekStart);
     try {
       await navigator.clipboard.writeText(shareUrl);
+      setCopiedMode(mode);
+      window.setTimeout(() => setCopiedMode(null), 1800);
       setBanner({
         type: 'success',
-        text: `คัดลอกลิงก์ของ "${state.teamName}" แล้ว สามารถส่งให้สมาชิกในทีมนี้เปิดใช้งานร่วมกันได้ทันที`,
+        text:
+          mode === 'snapshot'
+            ? `คัดลอกลิงก์พร้อมข้อมูลล่าสุดของ "${state.teamName}" แล้ว ส่งให้เพื่อนเปิดดูและใช้งานต่อได้ทันที`
+            : `คัดลอกลิงก์ห้อง "${state.teamName}" แล้ว ส่งให้ทีมอื่นเปิดใช้งานแยกอิสระได้ทันที`,
       });
     } catch {
       setBanner({
@@ -302,16 +287,16 @@ export default function App() {
       scope: 'all',
       title: `ยืนยันการล้างข้อมูลทั้งหมดของ "${state.teamName}"`,
       description:
-        'ข้อมูลเวลาว่างและสถานะการอนุมัติทั้งหมดของสัปดาห์นี้จะถูกล้างออกจากฐานข้อมูลอย่างถาวร (ทีมอื่นจะไม่ได้รับผลกระทบ)',
+        'ข้อมูลเวลาว่างและสถานะการอนุมัติทั้งหมดของสัปดาห์นี้จะถูกล้างออกจากเว็บ (ทีมอื่นจะไม่ได้รับผลกระทบ)',
       confirmLabel: 'ล้างข้อมูลทั้งหมด',
     });
   };
 
-  const handleConfirmClear = async (
+  const handleConfirmClear = (
     scope: ClearScope,
     options?: { memberId?: MemberId; resetMembersToDefault?: boolean }
   ) => {
-    await clearWorkspace(scope, options);
+    clearWorkspace(scope, options);
     setClearRequest(null);
     const messages: Record<ClearScope, string> = {
       'member-availability': 'ล้างเวลาว่างของสมาชิกที่เลือกเรียบร้อยแล้ว',
@@ -322,104 +307,27 @@ export default function App() {
     setBanner({ type: 'success', text: messages[scope] });
   };
 
-  // Auth loading state
-  if (!authReady) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50">
-        <div className="flex items-center gap-2.5 text-sm text-slate-600">
-          <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
-          <span>กำลังเตรียมระบบตารางเวลาทีม...</span>
-        </div>
-      </div>
-    );
-  }
-
-  // Sign-In screen when unauthenticated
-  if (!user) {
-    return (
-      <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
-        <header className="border-b border-slate-200 bg-white">
-          <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-8 px-4 py-3.5 sm:px-6 lg:px-8">
-            <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-              TeamSync
-            </span>
-            <span className="text-xs text-slate-500">
-              ตารางเช็คเวลาว่างทีมรายสัปดาห์ (08:00–17:00 น.)
-            </span>
-          </div>
-        </header>
-
-        <main className="flex flex-1 items-center justify-center p-6">
-          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-7 shadow-xs">
-            <h1 className="font-display text-xl font-bold text-slate-900">
-              เข้าสู่ระบบเพื่อใช้งานตารางเวลาทีมแบบเรียลไทม์
-            </h1>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">
-              ลงเวลาว่างช่วง 08:00–17:00 น. วันจันทร์–อาทิตย์ หาวันที่ตรงกันมากที่สุด อนุมัติความพร้อมแบบเรียลไทม์ และแยกข้อมูลแต่ละทีมได้อย่างอิสระ
-            </p>
-
-            {explicitRoomId && (
-              <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900">
-                คุณกำลังจะเข้าสู่ห้องทีม: <strong className="font-mono-tabular">{explicitRoomId}</strong>
-              </div>
-            )}
-
-            {authError && (
-              <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
-                {authError}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={handleSignIn}
-              disabled={isSigningIn}
-              className="mt-6 inline-flex h-11 w-full items-center justify-center gap-3 rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60"
-            >
-              {isSigningIn ? (
-                <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
-              ) : (
-                <svg className="h-4 w-4" viewBox="0 0 48 48" aria-hidden="true">
-                  <path
-                    fill="#EA4335"
-                    d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                  />
-                  <path
-                    fill="#4285F4"
-                    d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                  />
-                </svg>
-              )}
-              <span>{isSigningIn ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบด้วย Google'}</span>
-            </button>
-          </div>
-        </main>
-      </div>
-    );
-  }
+  const syncLabel =
+    syncMode === 'server-connected'
+      ? 'ซิงค์เรียลไทม์ผ่านเซิร์ฟเวอร์'
+      : syncMode === 'server-connecting'
+        ? 'บันทึกข้อมูลในเว็บ · กำลังเชื่อมต่อเซิร์ฟเวอร์'
+        : 'บันทึกข้อมูลในเว็บอัตโนมัติ (อยู่ถาวรจนกว่าจะกดล้าง)';
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Top Bar Contract: 3 zones separated by gap-8 */}
+      {/* Top Bar: 3 balanced zones separated by gap-8 */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-8 px-4 py-3.5 sm:px-6 lg:px-8">
-          {/* Zone 1: Single-line brand wordmark */}
+          {/* Zone 1: Brand Wordmark */}
           <a
-            href="/"
+            href={window.location.pathname || '/'}
             className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
             TeamSync
           </a>
 
-          {/* Zone 2: Concise single-line nav links */}
+          {/* Zone 2: Navigation */}
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
             <button
               type="button"
@@ -445,7 +353,7 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: 1 primary action */}
+          {/* Zone 3: Primary Action */}
           <div className="flex items-center shrink-0">
             <button
               type="button"
@@ -498,29 +406,16 @@ export default function App() {
               <span>จันทร์ – อาทิตย์</span>
               <span aria-hidden="true">·</span>
               <span
-                className={`inline-flex items-center gap-1.5 font-medium ${
-                  syncStatus === 'connected'
-                    ? 'text-emerald-700'
-                    : syncStatus === 'error'
-                      ? 'text-red-700'
-                      : 'text-amber-700'
+                className={`font-medium ${
+                  syncMode === 'server-connected' ? 'text-emerald-700' : 'text-blue-700'
                 }`}
               >
-                {syncStatus === 'connected' && (
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
-                )}
-                <span>
-                  {syncStatus === 'connected'
-                    ? 'ซิงค์เรียลไทม์ผ่าน Firestore'
-                    : syncStatus === 'error'
-                      ? 'ไม่สามารถเชื่อมต่อห้องทีมนี้ได้'
-                      : 'กำลังเชื่อมต่อฐานข้อมูล...'}
-                </span>
+                {syncLabel}
               </span>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             {/* Week Switcher */}
             <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-1">
               <button
@@ -551,12 +446,30 @@ export default function App() {
 
             <button
               type="button"
-              onClick={handleCopyShareLink}
+              onClick={() => void handleCopyShareLink('snapshot')}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 whitespace-nowrap shrink-0"
+            >
+              {copiedMode === 'snapshot' ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <Share2 className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {copiedMode === 'snapshot' ? 'คัดลอกแล้ว' : 'คัดลอกลิงก์พร้อมข้อมูล'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleCopyShareLink('room')}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
-              <Share2 className="h-3.5 w-3.5" />
-              <span>คัดลอกลิงก์ทีมนี้</span>
-              <Copy className="h-3 w-3 text-slate-400" />
+              {copiedMode === 'room' ? (
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="h-3.5 w-3.5 text-slate-400" />
+              )}
+              <span>{copiedMode === 'room' ? 'คัดลอกแล้ว' : 'คัดลอกลิงก์ห้อง'}</span>
             </button>
 
             <button
@@ -585,29 +498,21 @@ export default function App() {
               <Trash2 className="h-3.5 w-3.5" />
               <span>ล้างข้อมูลทั้งหมด</span>
             </button>
-
-            <button
-              type="button"
-              onClick={handleSignOut}
-              title={user.email ?? undefined}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>ออกจากระบบ</span>
-            </button>
           </div>
         </div>
 
-        {/* Invalid room error recovery */}
-        {roomError && (
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-            <span>{roomError}</span>
+        {/* Snapshot Import Notice */}
+        {importedSnapshotNotice && (
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900">
+            <span>
+              โหลดข้อมูลตารางเวลาจากลิงก์ที่แชร์เรียบร้อยแล้ว และบันทึกไว้ในเบราว์เซอร์นี้แล้ว (ข้อมูลจะยังคงอยู่จนกว่าจะกดล้าง)
+            </span>
             <button
               type="button"
-              onClick={() => handleSwitchTeam(`team_${user.uid}`, 'ทีมหลักของฉัน')}
-              className="rounded-lg bg-red-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-800"
+              onClick={dismissSnapshotNotice}
+              className="text-xs font-medium underline shrink-0"
             >
-              กลับไปที่ทีมหลักของฉัน
+              รับทราบ
             </button>
           </div>
         )}
@@ -644,7 +549,7 @@ export default function App() {
                 ? topDay.fullMatchSlots.length > 0
                   ? `ว่างตรงกัน ${totalMembers}/${totalMembers} จำนวน ${topDay.fullMatchSlots.length} ชั่วโมง`
                   : `ว่างสูงสุด ${topDay.bestSlotCount}/${totalMembers} คน`
-                : 'ข้อมูลถูกบันทึกไว้อัตโนมัติจนกว่าจะกดล้าง'}
+                : 'ข้อมูลจะถูกบันทึกไว้ในเว็บจนกว่าจะกดล้าง'}
             </div>
           </div>
 
@@ -702,16 +607,7 @@ export default function App() {
         </div>
 
         {/* Active View Content */}
-        {isLoading ? (
-          <div className="rounded-xl border border-slate-200 bg-white p-8">
-            <div className="h-5 w-48 animate-pulse rounded bg-slate-200" />
-            <div className="mt-4 space-y-2">
-              {Array.from({ length: 6 }).map((_, idx) => (
-                <div key={idx} className="h-10 w-full animate-pulse rounded bg-slate-100" />
-              ))}
-            </div>
-          </div>
-        ) : activeTab === 'schedule' ? (
+        {activeTab === 'schedule' ? (
           <WeeklyAvailabilityGrid
             state={state}
             summaries={summaries}
@@ -722,13 +618,13 @@ export default function App() {
             onUpdateApproval={updateApproval}
             onUpdateMembers={updateMembers}
             onRequestClear={openClearConfirm}
-            defaultApproverName={user.displayName || user.email || 'ผู้อนุมัติ'}
+            defaultApproverName="ผู้อนุมัติ"
           />
         ) : (
           <BestMatchSummary
             summaries={summaries}
             totalMembers={totalMembers}
-            defaultApproverName={user.displayName || user.email || 'ผู้อนุมัติ'}
+            defaultApproverName="ผู้อนุมัติ"
             onUpdateApproval={updateApproval}
           />
         )}
@@ -736,23 +632,22 @@ export default function App() {
 
       <TeamWorkspaceModal
         isOpen={isTeamModalOpen}
-        currentRoomId={activeRoomId}
-        currentTeamName={state.teamName}
-        savedTeams={mergedTeams}
+        currentState={state}
+        savedTeams={savedTeams}
         onClose={() => setIsTeamModalOpen(false)}
         onSwitchTeam={handleSwitchTeam}
         onRenameCurrentTeam={(nextName) => {
-          void renameTeam(nextName);
+          renameTeam(nextName);
           setBanner({ type: 'success', text: `เปลี่ยนชื่อทีมเป็น "${nextName}" แล้ว` });
         }}
-        onCreateTeam={createNewTeam}
+        onCreateTeam={handleCreateTeamWithState}
         onCreatedNewTeam={handleCreatedNewTeam}
       />
 
       <ClearDataModal
         request={clearRequest}
         onCancel={() => setClearRequest(null)}
-        onConfirm={(scope, options) => void handleConfirmClear(scope, options)}
+        onConfirm={handleConfirmClear}
       />
     </div>
   );

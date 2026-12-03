@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, FolderPlus, Layers, Loader2, LogIn, Pencil, X } from 'lucide-react';
+import { Check, Copy, FolderPlus, Layers, Loader2, LogIn, Pencil, Share2, X } from 'lucide-react';
+import { buildTeamRoomLink, buildTeamSnapshotLink } from '../lib/shareSnapshot.ts';
 import { MAX_MEMBERS, MIN_MEMBERS, sanitizeRoomId } from '../shared/schedule.ts';
+import type { WorkspaceState } from '../shared/schedule.ts';
 
 export interface SavedTeamBookmark {
   roomId: string;
@@ -9,13 +11,15 @@ export interface SavedTeamBookmark {
 
 interface TeamWorkspaceModalProps {
   isOpen: boolean;
-  currentRoomId: string;
-  currentTeamName: string;
+  currentState: WorkspaceState;
   savedTeams: SavedTeamBookmark[];
   onClose: () => void;
   onSwitchTeam: (roomId: string, teamName?: string) => void;
   onRenameCurrentTeam: (teamName: string) => void;
-  onCreateTeam: (teamName: string, memberCount: number) => Promise<{ roomId: string; teamName: string }>;
+  onCreateTeam: (
+    teamName: string,
+    memberCount: number
+  ) => Promise<{ roomId: string; teamName: string; initialState: WorkspaceState }>;
   onCreatedNewTeam: (roomId: string, teamName: string) => void;
 }
 
@@ -36,8 +40,7 @@ function extractTeamId(input: string): string | null {
 
 export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
   isOpen,
-  currentRoomId,
-  currentTeamName,
+  currentState,
   savedTeams,
   onClose,
   onSwitchTeam,
@@ -54,16 +57,32 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
     url: string;
   } | null>(null);
   const [copiedCreated, setCopiedCreated] = useState(false);
+  const [copiedCurrentType, setCopiedCurrentType] = useState<'snapshot' | 'room' | null>(null);
 
-  const [renameValue, setRenameValue] = useState(currentTeamName);
+  const [renameValue, setRenameValue] = useState(currentState.teamName);
   const [joinInput, setJoinInput] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
 
   useEffect(() => {
-    setRenameValue(currentTeamName);
-  }, [currentTeamName]);
+    setRenameValue(currentState.teamName);
+  }, [currentState.teamName]);
 
   if (!isOpen) return null;
+
+  const currentSnapshotUrl = buildTeamSnapshotLink(currentState);
+  const currentRoomUrl = buildTeamRoomLink(currentState.roomId, currentState.weekStart);
+
+  const handleCopyCurrent = async (mode: 'snapshot' | 'room') => {
+    setErrorText(null);
+    const targetUrl = mode === 'snapshot' ? currentSnapshotUrl : currentRoomUrl;
+    try {
+      await navigator.clipboard.writeText(targetUrl);
+      setCopiedCurrentType(mode);
+      window.setTimeout(() => setCopiedCurrentType(null), 1800);
+    } catch {
+      setErrorText('ไม่สามารถคัดลอกลิงก์อัตโนมัติได้ กรุณาคัดลอกจากช่องข้อความ');
+    }
+  };
 
   const handleCreateTeam = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,7 +91,7 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
     setCreating(true);
     try {
       const data = await onCreateTeam(name, newMemberCount);
-      const url = `${window.location.origin}/?team=${encodeURIComponent(data.roomId)}`;
+      const url = buildTeamSnapshotLink(data.initialState);
       setCreatedShareLink({
         roomId: data.roomId,
         teamName: data.teamName,
@@ -100,7 +119,18 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
 
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const id = extractTeamId(joinInput);
+    setErrorText(null);
+    const trimmed = joinInput.trim();
+    if (trimmed.includes('#s=')) {
+      try {
+        const parsed = new URL(trimmed, window.location.origin);
+        window.location.href = parsed.toString();
+        return;
+      } catch {
+        // fallback to room ID extraction
+      }
+    }
+    const id = extractTeamId(trimmed);
     if (!id) {
       setErrorText('กรุณากรอกรหัสทีมหรือวางลิงก์ทีมให้ถูกต้อง');
       return;
@@ -131,10 +161,10 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
               id="team-workspace-title"
               className="font-display text-lg font-semibold text-slate-900"
             >
-              จัดการห้องทีมและแชร์ให้ทีมอื่น (ข้อมูลแยกอิสระต่อทีม)
+              จัดการห้องทีมและแชร์ลิงก์ (ข้อมูลแยกอิสระต่อทีม)
             </h2>
             <p className="mt-1 text-xs text-slate-600">
-              แต่ละทีมมีห้องและลิงก์เฉพาะของตัวเอง ข้อมูลตารางเวลาว่างและสถานะอนุมัติจะถูกซิงค์แยกกันบน Firestore
+              บันทึกข้อมูลอัตโนมัติในเบราว์เซอร์จนกว่าจะกดล้าง และสามารถคัดลอกลิงก์ส่งให้ทีมอื่นใช้งานได้ทันทีโดยไม่ต้องล็อกอิน
             </p>
           </div>
           <button
@@ -153,12 +183,57 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
           </div>
         )}
 
-        <div className="mt-5 space-y-6">
+        <div className="mt-5 space-y-5">
+          {/* Instant Share Links for Current Team */}
+          <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-4">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+              <Share2 className="h-4 w-4 text-blue-600" />
+              <span>คัดลอกลิงก์ของทีมปัจจุบัน ({currentState.teamName})</span>
+            </div>
+            <p className="mt-1 text-xs text-slate-600">
+              ลิงก์พร้อมข้อมูลล่าสุดจะนำข้อมูลตารางเวลาและสถานะอนุมัติของสัปดาห์นี้ติดไปด้วย เมื่อเปิดบนเครื่องอื่นจะบันทึกไว้ให้อัตโนมัติ
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyCurrent('snapshot')}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap shrink-0"
+              >
+                {copiedCurrentType === 'snapshot' ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {copiedCurrentType === 'snapshot'
+                    ? 'คัดลอกลิงก์พร้อมข้อมูลแล้ว'
+                    : 'คัดลอกลิงก์พร้อมข้อมูลล่าสุด'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyCurrent('room')}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                {copiedCurrentType === 'room' ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5 text-slate-500" />
+                )}
+                <span>
+                  {copiedCurrentType === 'room'
+                    ? 'คัดลอกลิงก์ห้องแล้ว'
+                    : 'คัดลอกลิงก์ห้องเปล่า (รหัสห้องอย่างเดียว)'}
+                </span>
+              </button>
+            </div>
+          </div>
+
           {/* Current Team Rename */}
           <form onSubmit={handleRenameSubmit} className="rounded-lg border border-slate-200 bg-slate-50 p-4">
             <div className="text-xs font-semibold text-slate-700">
               ทีมที่กำลังใช้งานอยู่ — รหัสห้อง:{' '}
-              <span className="font-mono-tabular text-slate-900">{currentRoomId}</span>
+              <span className="font-mono-tabular text-slate-900">{currentState.roomId}</span>
             </div>
             <div className="mt-2.5 flex flex-wrap gap-2">
               <input
@@ -230,7 +305,7 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
             {createdShareLink && (
               <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3.5">
                 <div className="text-xs font-semibold text-emerald-800">
-                  สร้างห้อง “{createdShareLink.teamName}” เรียบร้อยแล้ว — ส่งลิงก์ด้านล่างให้ทีมนี้ใช้งานได้ทันที
+                  สร้างห้อง “{createdShareLink.teamName}” เรียบร้อยแล้ว — คัดลอกลิงก์ส่งต่อได้ทันที
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <input
@@ -242,7 +317,7 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
                   <button
                     type="button"
                     onClick={handleCopyCreated}
-                    className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0"
                   >
                     {copiedCreated ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                     <span>{copiedCreated ? 'คัดลอกแล้ว' : 'คัดลอกลิงก์'}</span>
@@ -253,7 +328,7 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
                       onSwitchTeam(createdShareLink.roomId, createdShareLink.teamName);
                       onClose();
                     }}
-                    className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800"
+                    className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
                   >
                     <span>เข้าสู่ทีมนี้เลย</span>
                   </button>
@@ -267,11 +342,11 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
             <div className="rounded-lg border border-slate-200 bg-white p-4">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
                 <Layers className="h-4 w-4 text-slate-600" />
-                <span>สลับไปยังทีมของคุณ</span>
+                <span>สลับไปยังทีมที่บันทึกไว้ในเครื่องนี้</span>
               </div>
               <div className="mt-2.5 max-h-44 space-y-1.5 overflow-y-auto">
                 {savedTeams.map((team) => {
-                  const isCurrent = team.roomId === currentRoomId;
+                  const isCurrent = team.roomId === currentState.roomId;
                   return (
                     <button
                       key={team.roomId}
@@ -306,13 +381,13 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
                   <span>เปิดห้องทีมจากรหัสหรือลิงก์</span>
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
-                  วางลิงก์ทีมหรือรหัสห้องที่ได้รับมา เพื่อเข้าไปกรอกเวลาว่างของทีมนั้น
+                  วางลิงก์ทีมหรือรหัสห้องที่ได้รับมา เพื่อเปิดดูหรือลงเวลาว่างของทีมนั้น
                 </p>
                 <input
                   type="text"
                   value={joinInput}
                   onChange={(e) => setJoinInput(e.target.value)}
-                  placeholder="เช่น team-abc123 หรือ URL ห้องทีม..."
+                  placeholder="เช่น team-abc123 หรือ URL ลิงก์ทีม..."
                   className="mt-3 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
               </div>
