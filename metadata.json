@@ -1,0 +1,6 @@
+{
+  "name": "TeamSync Sheets — ตารางเช็คเวลาว่างทีมรายสัปดาห์",
+  "description": "ระบบเช็คเวลาว่างรายสัปดาห์ของสมาชิกในทีม 3 คน (08:30–17:30 น. จันทร์–อาทิตย์) หาวันที่ตรงกันมากที่สุด พร้อมอนุมัติความพร้อมแบบเรียลไทม์และเชื่อมต่อ Google Sheets",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

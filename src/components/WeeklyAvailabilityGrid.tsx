@@ -1,0 +1,873 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Check,
+  CheckCircle2,
+  Clock,
+  Eraser,
+  Plus,
+  ShieldCheck,
+  Trash2,
+  UserCog,
+  Users,
+  XCircle,
+} from 'lucide-react';
+import {
+  addDaysIso,
+  APPROVAL_STATUS_META,
+  DAYS,
+  formatThaiDateShort,
+  MAX_MEMBERS,
+  MIN_MEMBERS,
+  TIME_SLOTS,
+} from '../shared/schedule.ts';
+import type {
+  ApprovalStatus,
+  ClearScope,
+  DayApproval,
+  DayKey,
+  DayMatchSummary,
+  MemberId,
+  TeamMember,
+  TimeSlotId,
+  WorkspaceState,
+} from '../shared/schedule.ts';
+
+export type ActiveActor = MemberId | 'approver' | 'overview';
+
+interface WeeklyAvailabilityGridProps {
+  state: WorkspaceState;
+  summaries: DayMatchSummary[];
+  activeActor: ActiveActor;
+  onChangeActor: (actor: ActiveActor) => void;
+  onToggleSlot: (day: DayKey, slot: TimeSlotId, memberId: MemberId, available: boolean) => void;
+  onBulkSet: (
+    memberId: MemberId,
+    updates: Array<{ day: DayKey; slot: TimeSlotId; available: boolean }>
+  ) => void;
+  onUpdateApproval: (
+    day: DayKey,
+    status: ApprovalStatus,
+    approvedSlot: TimeSlotId | '',
+    approverName: string,
+    note: string
+  ) => void;
+  onUpdateMembers: (members: TeamMember[]) => void;
+  onRequestClear: (scope: ClearScope, memberId?: MemberId) => void;
+  defaultApproverName: string;
+}
+
+const COLOR_PALETTE = [
+  { dot: 'bg-blue-600', text: 'text-blue-700' },
+  { dot: 'bg-teal-600', text: 'text-teal-700' },
+  { dot: 'bg-indigo-600', text: 'text-indigo-700' },
+  { dot: 'bg-violet-600', text: 'text-violet-700' },
+  { dot: 'bg-rose-600', text: 'text-rose-700' },
+  { dot: 'bg-sky-600', text: 'text-sky-700' },
+  { dot: 'bg-cyan-700', text: 'text-cyan-800' },
+  { dot: 'bg-fuchsia-600', text: 'text-fuchsia-700' },
+  { dot: 'bg-orange-600', text: 'text-orange-700' },
+  { dot: 'bg-emerald-700', text: 'text-emerald-800' },
+  { dot: 'bg-slate-700', text: 'text-slate-800' },
+  { dot: 'bg-pink-600', text: 'text-pink-700' },
+];
+
+function getMemberColor(index: number) {
+  return COLOR_PALETTE[index % COLOR_PALETTE.length];
+}
+
+function formatTimeOnlyThai(iso: string | null): string {
+  if (!iso) return 'ยังไม่อัปเดต';
+  try {
+    const d = new Date(iso);
+    return d.toLocaleTimeString('th-TH', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  } catch {
+    return 'อัปเดตแล้ว';
+  }
+}
+
+export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
+  state,
+  summaries,
+  activeActor,
+  onChangeActor,
+  onToggleSlot,
+  onBulkSet,
+  onUpdateApproval,
+  onUpdateMembers,
+  onRequestClear,
+  defaultApproverName,
+}) => {
+  const [dragMode, setDragMode] = useState<boolean | null>(null);
+  const [editingMembers, setEditingMembers] = useState(false);
+  const [draftMembers, setDraftMembers] = useState<TeamMember[]>(state.members);
+  const [editingApprovalDay, setEditingApprovalDay] = useState<DayKey | null>(null);
+  const [approvalDraft, setApprovalDraft] = useState<{
+    status: ApprovalStatus;
+    approvedSlot: TimeSlotId | '';
+    approverName: string;
+    note: string;
+  }>({
+    status: 'ready',
+    approvedSlot: '',
+    approverName: defaultApproverName,
+    note: '',
+  });
+
+  useEffect(() => {
+    setDraftMembers(state.members);
+  }, [state.members]);
+
+  useEffect(() => {
+    const stopDrag = () => setDragMode(null);
+    window.addEventListener('mouseup', stopDrag);
+    return () => window.removeEventListener('mouseup', stopDrag);
+  }, []);
+
+  const totalMembers = state.members.length;
+  const nearThreshold =
+    totalMembers <= 2 ? totalMembers : Math.max(2, Math.ceil(totalMembers * 0.65));
+
+  const activeMemberIndex = state.members.findIndex((m) => m.id === activeActor);
+  const activeMember = activeMemberIndex >= 0 ? state.members[activeMemberIndex] : null;
+  const isMemberEditing = Boolean(activeMember);
+
+  const handleCellPointerDown = (day: DayKey, slot: TimeSlotId) => {
+    if (!activeMember) return;
+    const current = Boolean(state.availability[day][slot][activeMember.id]);
+    const nextVal = !current;
+    setDragMode(nextVal);
+    onToggleSlot(day, slot, activeMember.id, nextVal);
+  };
+
+  const handleCellPointerEnter = (day: DayKey, slot: TimeSlotId) => {
+    if (!activeMember || dragMode === null) return;
+    const current = Boolean(state.availability[day][slot][activeMember.id]);
+    if (current !== dragMode) {
+      onToggleSlot(day, slot, activeMember.id, dragMode);
+    }
+  };
+
+  const handleDayBulk = (day: DayKey, available: boolean) => {
+    if (!activeMember) return;
+    const updates = TIME_SLOTS.map((s) => ({
+      day,
+      slot: s.id,
+      available,
+    }));
+    onBulkSet(activeMember.id, updates);
+  };
+
+  const handleAddDraftMember = () => {
+    if (draftMembers.length >= MAX_MEMBERS) return;
+    const existingIds = new Set(draftMembers.map((m) => m.id));
+    let nextNum = draftMembers.length + 1;
+    while (existingIds.has(`m${nextNum}`)) {
+      nextNum += 1;
+    }
+    const label = `สมาชิกคนที่ ${draftMembers.length + 1}`;
+    setDraftMembers((prev) => [
+      ...prev,
+      {
+        id: `m${nextNum}`,
+        name: label,
+        role: 'ทีมงาน',
+        shortLabel: label.slice(0, 14),
+      },
+    ]);
+  };
+
+  const handleRemoveDraftMember = (id: MemberId) => {
+    if (draftMembers.length <= MIN_MEMBERS) return;
+    setDraftMembers((prev) => prev.filter((m) => m.id !== id));
+  };
+
+  const handleSaveMembers = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = draftMembers.map((m, idx) => {
+      const name = m.name.trim() || `สมาชิกคนที่ ${idx + 1}`;
+      return {
+        ...m,
+        name,
+        shortLabel: name.slice(0, 14),
+      };
+    });
+    onUpdateMembers(cleaned);
+    if (
+      activeActor !== 'approver' &&
+      activeActor !== 'overview' &&
+      !cleaned.some((m) => m.id === activeActor)
+    ) {
+      onChangeActor(cleaned[0].id);
+    }
+    setEditingMembers(false);
+  };
+
+  const openApprovalEditor = (day: DayKey, summary: DayMatchSummary) => {
+    const existing: DayApproval = state.approvals[day];
+    setApprovalDraft({
+      status: existing.status,
+      approvedSlot:
+        existing.approvedSlot ||
+        summary.fullMatchSlots[0] ||
+        summary.bestSlot ||
+        '',
+      approverName: existing.approverName || defaultApproverName || 'ผู้อนุมัติ',
+      note: existing.note || '',
+    });
+    setEditingApprovalDay(day);
+  };
+
+  const handleQuickApproveStatus = (
+    day: DayKey,
+    status: ApprovalStatus,
+    summary: DayMatchSummary
+  ) => {
+    const existing = state.approvals[day];
+    const chosenSlot =
+      status === 'ready'
+        ? existing.approvedSlot || summary.fullMatchSlots[0] || summary.bestSlot || ''
+        : existing.approvedSlot;
+    onUpdateApproval(
+      day,
+      status,
+      chosenSlot,
+      existing.approverName || defaultApproverName || 'ผู้อนุมัติ',
+      existing.note
+    );
+  };
+
+  const handleSubmitApprovalModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingApprovalDay) return;
+    onUpdateApproval(
+      editingApprovalDay,
+      approvalDraft.status,
+      approvalDraft.approvedSlot,
+      approvalDraft.approverName.trim() || 'ผู้อนุมัติ',
+      approvalDraft.note.trim()
+    );
+    setEditingApprovalDay(null);
+  };
+
+  const summaryByDay = new Map(summaries.map((s) => [s.day, s]));
+
+  return (
+    <section className="space-y-4">
+      {/* Actor & Member Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="mr-1 text-xs font-medium text-slate-500">
+            เลือกผู้ใช้งาน ({totalMembers} คน):
+          </span>
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
+            {state.members.map((member, idx) => {
+              const isActive = activeActor === member.id;
+              const palette = getMemberColor(idx);
+              return (
+                <button
+                  key={member.id}
+                  type="button"
+                  onClick={() => onChangeActor(member.id)}
+                  className={`inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span className={`h-2 w-2 rounded-full ${palette.dot}`} />
+                  <span>{member.name}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => onChangeActor('approver')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                activeActor === 'approver'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>ผู้อนุมัติ</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeActor('overview')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                activeActor === 'overview'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>ภาพรวมทีม</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {activeMember && (
+            <button
+              type="button"
+              onClick={() => onRequestClear('member-availability', activeMember.id)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 whitespace-nowrap shrink-0"
+            >
+              <Eraser className="h-3.5 w-3.5" />
+              <span>ล้างเวลาว่างของ {activeMember.shortLabel}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setEditingMembers((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            <UserCog className="h-3.5 w-3.5" />
+            <span>จัดการสมาชิก ({totalMembers} คน)</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Dynamic Member Management Form (Add / Remove / Rename) */}
+      {editingMembers && (
+        <form
+          onSubmit={handleSaveMembers}
+          className="space-y-4 rounded-xl border border-slate-200 bg-white p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                ปรับจำนวนและรายชื่อสมาชิกในทีม ({draftMembers.length} / {MAX_MEMBERS} คน)
+              </h3>
+              <p className="text-xs text-slate-500">
+                เพิ่มหรือลบสมาชิกได้ตามขนาดทีมในอนาคต (ขั้นต่ำ {MIN_MEMBERS} คน สูงสุด {MAX_MEMBERS} คน)
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleAddDraftMember}
+              disabled={draftMembers.length >= MAX_MEMBERS}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>เพิ่มสมาชิกใหม่</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {draftMembers.map((member, index) => {
+              const palette = getMemberColor(index);
+              return (
+                <div
+                  key={member.id}
+                  className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2"
+                >
+                  <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${palette.dot}`} />
+                  <input
+                    type="text"
+                    value={member.name}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraftMembers((prev) =>
+                        prev.map((item) =>
+                          item.id === member.id ? { ...item, name: val } : item
+                        )
+                      );
+                    }}
+                    maxLength={40}
+                    className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                    placeholder={`สมาชิกคนที่ ${index + 1}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveDraftMember(member.id)}
+                    disabled={draftMembers.length <= MIN_MEMBERS}
+                    className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
+                    title="ลบสมาชิกคนนี้"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+            <button
+              type="button"
+              onClick={() => {
+                setDraftMembers(state.members);
+                setEditingMembers(false);
+              }}
+              className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="submit"
+              className="min-h-[38px] rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 whitespace-nowrap shrink-0"
+            >
+              บันทึกรายชื่อและจำนวนสมาชิก
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Guidance, Legend & Section Clear Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-xs text-slate-600">
+        <div>
+          {activeMember ? (
+            <span>
+              กำลังลงเวลาในนาม{' '}
+              <strong className={getMemberColor(activeMemberIndex).text}>
+                {activeMember.name}
+              </strong>{' '}
+              — คลิกหรือลากบนช่องเวลา 08:00–17:00 น. เพื่อสลับสถานะว่าง
+            </span>
+          ) : activeActor === 'approver' ? (
+            <span>
+              <strong>โหมดผู้อนุมัติ</strong> — ตรวจสอบช่วงเวลาที่ตรงกัน แล้วกดอนุมัติความพร้อมนัดหมายที่แถวล่างของแต่ละวันได้ทันที
+            </span>
+          ) : (
+            <span>
+              <strong>โหมดภาพรวมทีม</strong> — แสดงเวลาว่างรวมของสมาชิกทั้งหมด {totalMembers} คนแบบเรียลไทม์
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-3 w-3 rounded border border-emerald-400 bg-emerald-100" />
+            <span>
+              ว่างครบ {totalMembers}/{totalMembers} คน
+            </span>
+          </span>
+          {totalMembers > 2 && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-3 w-3 rounded border border-amber-300 bg-amber-50" />
+              <span>ว่างส่วนใหญ่</span>
+            </span>
+          )}
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-3 w-3 rounded border border-slate-200 bg-white" />
+            <span>ว่างน้อย / ยังไม่ว่าง</span>
+          </span>
+        </div>
+      </div>
+
+      {/* Main Weekly Matrix Table */}
+      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <table className="w-full min-w-[980px] border-collapse text-left select-none">
+          <thead>
+            <tr className="border-b border-slate-200 bg-slate-50/80">
+              <th className="w-36 border-r border-slate-200 px-3 py-3 text-xs font-semibold text-slate-700">
+                ช่วงเวลา (น.)
+              </th>
+              {DAYS.map((day) => {
+                const summary = summaryByDay.get(day.key)!;
+                const dateStr = formatThaiDateShort(
+                  addDaysIso(state.weekStart, day.offsetFromMonday)
+                );
+                const isTopDay = summary.rank === 1 && summary.fullMatchSlots.length > 0;
+                return (
+                  <th
+                    key={day.key}
+                    className={`border-r border-slate-200 px-2.5 py-2.5 last:border-r-0 ${
+                      isTopDay ? 'bg-emerald-50/70' : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <div>
+                        <div className="text-sm font-semibold text-slate-900">{day.label}</div>
+                        <div className="font-mono-tabular text-xs font-normal text-slate-500">
+                          {dateStr}
+                        </div>
+                      </div>
+                      {summary.rank > 0 && (
+                        <span
+                          className={`font-mono-tabular text-xs font-semibold ${
+                            isTopDay ? 'text-emerald-700' : 'text-slate-500'
+                          }`}
+                        >
+                          #{summary.rank}
+                        </span>
+                      )}
+                    </div>
+                    {isMemberEditing && (
+                      <div className="mt-2 flex items-center gap-2 border-t border-slate-200/70 pt-1.5 text-[11px] font-medium">
+                        <button
+                          type="button"
+                          onClick={() => handleDayBulk(day.key, true)}
+                          className="text-blue-700 hover:underline"
+                        >
+                          ว่างทั้งวัน
+                        </button>
+                        <span className="text-slate-300">·</span>
+                        <button
+                          type="button"
+                          onClick={() => handleDayBulk(day.key, false)}
+                          className="text-slate-500 hover:text-slate-800 hover:underline"
+                        >
+                          ล้างวัน
+                        </button>
+                      </div>
+                    )}
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+
+          <tbody>
+            {TIME_SLOTS.map((slot) => (
+              <tr key={slot.id} className="border-b border-slate-200/80 last:border-b-0">
+                <td className="border-r border-slate-200 bg-slate-50/40 px-3 py-2 font-mono-tabular text-xs font-medium text-slate-700 whitespace-nowrap">
+                  {slot.id}
+                </td>
+                {DAYS.map((day) => {
+                  const cell = state.availability[day.key][slot.id] ?? {};
+                  let availableCount = 0;
+                  for (const m of state.members) {
+                    if (cell[m.id]) availableCount += 1;
+                  }
+                  const activeMemberFree = activeMember ? Boolean(cell[activeMember.id]) : false;
+
+                  let cellSurface = 'bg-white hover:bg-slate-50';
+                  if (availableCount === totalMembers) {
+                    cellSurface = 'bg-emerald-50/90 hover:bg-emerald-100/80';
+                  } else if (availableCount >= nearThreshold && availableCount > 0) {
+                    cellSurface = 'bg-amber-50/75 hover:bg-amber-100/70';
+                  } else if (availableCount > 0) {
+                    cellSurface = 'bg-slate-50/60 hover:bg-slate-100/70';
+                  }
+
+                  return (
+                    <td
+                      key={`${day.key}-${slot.id}`}
+                      onMouseDown={() => handleCellPointerDown(day.key, slot.id)}
+                      onMouseEnter={() => handleCellPointerEnter(day.key, slot.id)}
+                      className={`border-r border-slate-200/80 p-1.5 align-middle transition-colors last:border-r-0 ${cellSurface} ${
+                        isMemberEditing ? 'cursor-pointer' : 'cursor-default'
+                      }`}
+                    >
+                      <div
+                        className={`flex min-h-[38px] items-center justify-between gap-1.5 rounded-md px-2 py-1 ${
+                          activeMemberFree ? 'ring-1.5 ring-blue-600/80 bg-white/80' : ''
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-1">
+                          {state.members.map((member, idx) => {
+                            const isFree = Boolean(cell[member.id]);
+                            const palette = getMemberColor(idx);
+                            return (
+                              <span
+                                key={member.id}
+                                title={`${member.name}: ${isFree ? 'ว่าง' : 'ไม่ว่าง'}`}
+                                className={`inline-flex h-4 w-4 items-center justify-center rounded text-[10px] font-semibold transition-opacity ${
+                                  isFree
+                                    ? `${palette.dot} text-white`
+                                    : 'border border-slate-200 bg-white text-slate-300'
+                                }`}
+                              >
+                                {isFree ? <Check className="h-2.5 w-2.5 stroke-[3]" /> : idx + 1}
+                              </span>
+                            );
+                          })}
+                        </div>
+
+                        <span
+                          className={`font-mono-tabular shrink-0 text-xs font-semibold ${
+                            availableCount === totalMembers
+                              ? 'text-emerald-700'
+                              : availableCount >= nearThreshold && availableCount > 0
+                                ? 'text-amber-700'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {availableCount}/{totalMembers}
+                        </span>
+                      </div>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+
+            {/* Daily Match Summary Row */}
+            <tr className="border-t-2 border-slate-200 bg-slate-50/70">
+              <td className="border-r border-slate-200 px-3 py-3 align-top">
+                <div className="text-xs font-semibold text-slate-800">สรุปเวลาตรงกัน</div>
+                <button
+                  type="button"
+                  onClick={() => onRequestClear('all-availability')}
+                  className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-red-600 hover:underline"
+                >
+                  <Eraser className="h-3 w-3" />
+                  <span>ล้างเวลาว่างทุกคน</span>
+                </button>
+              </td>
+              {DAYS.map((day) => {
+                const summary = summaryByDay.get(day.key)!;
+                return (
+                  <td
+                    key={`summary-${day.key}`}
+                    className="border-r border-slate-200 px-2.5 py-2.5 align-top last:border-r-0"
+                  >
+                    <div className="font-mono-tabular text-xs font-semibold text-slate-900">
+                      ว่างครบ {totalMembers}/{totalMembers}: {summary.fullMatchSlots.length} ชม.
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      {summary.fullMatchSlots.length > 0
+                        ? `แนะนำ ${summary.fullMatchSlots[0]}`
+                        : summary.nearMatchSlots.length > 0
+                          ? `ว่างส่วนใหญ่ ${summary.nearMatchSlots.length} ชม.`
+                          : summary.bestSlot
+                            ? `สูงสุด ${summary.bestSlot} (${summary.bestSlotCount}/${totalMembers})`
+                            : 'ยังไม่มีช่วงที่ตรงกัน'}
+                    </div>
+                  </td>
+                );
+              })}
+            </tr>
+
+            {/* Real-Time Approver Row */}
+            <tr className="border-t border-slate-200 bg-white">
+              <td className="border-r border-slate-200 bg-slate-50/70 px-3 py-3 align-top">
+                <div className="text-xs font-semibold text-slate-900">สถานะผู้อนุมัติ</div>
+                <div className="mt-0.5 text-[11px] text-slate-500">
+                  ยืนยันความพร้อมนัดหมาย (เรียลไทม์)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onRequestClear('approvals')}
+                  className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-red-600 hover:underline"
+                >
+                  <Eraser className="h-3 w-3" />
+                  <span>ล้างสถานะอนุมัติ</span>
+                </button>
+              </td>
+              {DAYS.map((day) => {
+                const summary = summaryByDay.get(day.key)!;
+                const approval = summary.approval;
+
+                const statusStyles =
+                  approval.status === 'ready'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : approval.status === 'unavailable'
+                      ? 'border-red-200 bg-red-50 text-red-800'
+                      : 'border-amber-200 bg-amber-50 text-amber-800';
+
+                return (
+                  <td
+                    key={`approval-${day.key}`}
+                    className="border-r border-slate-200 p-2 align-top last:border-r-0"
+                  >
+                    <div className={`rounded-lg border p-2 ${statusStyles}`}>
+                      <div className="flex items-center gap-1.5 text-xs font-semibold">
+                        {approval.status === 'ready' ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        ) : approval.status === 'unavailable' ? (
+                          <XCircle className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <Clock className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>{APPROVAL_STATUS_META[approval.status].shortLabel}</span>
+                      </div>
+
+                      {approval.approvedSlot && (
+                        <div className="mt-1 font-mono-tabular text-[11px] font-medium">
+                          เวลา: {approval.approvedSlot}
+                        </div>
+                      )}
+
+                      {approval.approverName && (
+                        <div className="mt-0.5 truncate text-[11px] opacity-90">
+                          โดย {approval.approverName}
+                        </div>
+                      )}
+
+                      {approval.note && (
+                        <div className="mt-1 line-clamp-2 text-[11px] opacity-85">
+                          “{approval.note}”
+                        </div>
+                      )}
+
+                      <div className="mt-1.5 font-mono-tabular text-[10px] opacity-75">
+                        {formatTimeOnlyThai(approval.updatedAt)}
+                      </div>
+                    </div>
+
+                    {/* Quick Approver Controls */}
+                    <div className="mt-2 flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleQuickApproveStatus(day.key, 'ready', summary)}
+                        className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                          approval.status === 'ready'
+                            ? 'bg-emerald-700 text-white'
+                            : 'border border-slate-200 bg-white text-slate-700 hover:bg-emerald-50 hover:text-emerald-800'
+                        }`}
+                      >
+                        พร้อมนัดหมาย
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleQuickApproveStatus(day.key, 'unavailable', summary)}
+                        className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                          approval.status === 'unavailable'
+                            ? 'bg-red-700 text-white'
+                            : 'border border-slate-200 bg-white text-slate-700 hover:bg-red-50 hover:text-red-800'
+                        }`}
+                      >
+                        ยังไม่พร้อม
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openApprovalEditor(day.key, summary)}
+                        className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
+                      >
+                        รายละเอียด
+                      </button>
+                    </div>
+                  </td>
+                );
+              })}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      {/* Detailed Approval Modal */}
+      {editingApprovalDay && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSubmitApprovalModal}
+            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+          >
+            <h3 className="font-display text-base font-semibold text-slate-900">
+              บันทึกการอนุมัติ — {summaryByDay.get(editingApprovalDay)?.label} (
+              {summaryByDay.get(editingApprovalDay)?.dateDisplay})
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              การเปลี่ยนแปลงจะแสดงผลบนหน้าจอของสมาชิกทุกคนทันทีแบบเรียลไทม์
+            </p>
+
+            <div className="mt-4 space-y-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                  สถานะความพร้อมในการนัดหมาย
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['ready', 'pending', 'unavailable'] as ApprovalStatus[]).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setApprovalDraft((prev) => ({ ...prev, status: st }))}
+                      className={`rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
+                        approvalDraft.status === st
+                          ? st === 'ready'
+                            ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                            : st === 'unavailable'
+                              ? 'border-red-600 bg-red-50 text-red-800'
+                              : 'border-amber-600 bg-amber-50 text-amber-800'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {APPROVAL_STATUS_META[st].shortLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                  ช่วงเวลาที่เลือกนัดหมาย (08:00–17:00 น.)
+                </label>
+                <select
+                  value={approvalDraft.approvedSlot}
+                  onChange={(e) =>
+                    setApprovalDraft((prev) => ({
+                      ...prev,
+                      approvedSlot: e.target.value as TimeSlotId | '',
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                >
+                  <option value="">ยังไม่ระบุช่วงเวลา</option>
+                  {TIME_SLOTS.map((slot) => {
+                    const cell = state.availability[editingApprovalDay][slot.id] ?? {};
+                    let cnt = 0;
+                    for (const m of state.members) {
+                      if (cell[m.id]) cnt += 1;
+                    }
+                    return (
+                      <option key={slot.id} value={slot.id}>
+                        {slot.id} น. (สมาชิกว่าง {cnt}/{totalMembers} คน)
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                  ชื่อผู้อนุมัติ
+                </label>
+                <input
+                  type="text"
+                  value={approvalDraft.approverName}
+                  onChange={(e) =>
+                    setApprovalDraft((prev) => ({ ...prev, approverName: e.target.value }))
+                  }
+                  maxLength={60}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                  placeholder="ระบุชื่อผู้อนุมัติ"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                  หมายเหตุเพิ่มเติม (ถ้ามี)
+                </label>
+                <textarea
+                  rows={2}
+                  value={approvalDraft.note}
+                  onChange={(e) =>
+                    setApprovalDraft((prev) => ({ ...prev, note: e.target.value }))
+                  }
+                  maxLength={200}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                  placeholder="เช่น นัดประชุมออนไลน์ / ยืนยันห้องประชุม 2"
+                />
+              </div>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingApprovalDay(null)}
+                className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                className="min-h-[38px] rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
+              >
+                บันทึกและแจ้งผลเรียลไทม์
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </section>
+  );
+};

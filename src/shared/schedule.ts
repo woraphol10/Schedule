@@ -1,0 +1,376 @@
+export type DayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+export type MemberId = string;
+
+export type TimeSlotId =
+  | '08:00-09:00'
+  | '09:00-10:00'
+  | '10:00-11:00'
+  | '11:00-12:00'
+  | '12:00-13:00'
+  | '13:00-14:00'
+  | '14:00-15:00'
+  | '15:00-16:00'
+  | '16:00-17:00';
+
+export type ApprovalStatus = 'ready' | 'pending' | 'unavailable';
+
+export type ClearScope = 'member-availability' | 'all-availability' | 'approvals' | 'all';
+
+export interface DayConfig {
+  key: DayKey;
+  label: string;
+  shortLabel: string;
+  offsetFromMonday: number;
+}
+
+export interface TimeSlotConfig {
+  id: TimeSlotId;
+  start: string;
+  end: string;
+  label: string;
+}
+
+export interface TeamMember {
+  id: MemberId;
+  name: string;
+  role: string;
+  shortLabel: string;
+}
+
+export interface DayApproval {
+  status: ApprovalStatus;
+  approvedSlot: TimeSlotId | '';
+  approverName: string;
+  note: string;
+  updatedAt: string | null;
+}
+
+export type AvailabilityMap = Record<DayKey, Record<TimeSlotId, Record<MemberId, boolean>>>;
+
+export interface WorkspaceState {
+  roomId: string;
+  teamName: string;
+  weekStart: string; // YYYY-MM-DD (Monday)
+  members: TeamMember[];
+  availability: AvailabilityMap;
+  approvals: Record<DayKey, DayApproval>;
+  updatedAt: string;
+  version: number;
+}
+
+export interface PresenceClient {
+  clientId: string;
+  displayName: string;
+  activeActor: string;
+  joinedAt: string;
+}
+
+export interface DayMatchSummary {
+  day: DayKey;
+  label: string;
+  shortLabel: string;
+  dateIso: string;
+  dateDisplay: string;
+  fullMatchSlots: TimeSlotId[]; // N/N members available
+  nearMatchSlots: TimeSlotId[]; // >= N-1 (when N >= 2) or >= ceil(N*0.6)
+  totalAvailablePersonHours: number;
+  bestSlot: TimeSlotId | null;
+  bestSlotCount: number;
+  approval: DayApproval;
+  rank: number;
+}
+
+export const MAX_MEMBERS = 12;
+export const MIN_MEMBERS = 1;
+
+export const DAYS: DayConfig[] = [
+  { key: 'mon', label: 'วันจันทร์', shortLabel: 'จันทร์', offsetFromMonday: 0 },
+  { key: 'tue', label: 'วันอังคาร', shortLabel: 'อังคาร', offsetFromMonday: 1 },
+  { key: 'wed', label: 'วันพุธ', shortLabel: 'พุธ', offsetFromMonday: 2 },
+  { key: 'thu', label: 'วันพฤหัสบดี', shortLabel: 'พฤหัสฯ', offsetFromMonday: 3 },
+  { key: 'fri', label: 'วันศุกร์', shortLabel: 'ศุกร์', offsetFromMonday: 4 },
+  { key: 'sat', label: 'วันเสาร์', shortLabel: 'เสาร์', offsetFromMonday: 5 },
+  { key: 'sun', label: 'วันอาทิตย์', shortLabel: 'อาทิตย์', offsetFromMonday: 6 },
+];
+
+export const TIME_SLOTS: TimeSlotConfig[] = [
+  { id: '08:00-09:00', start: '08:00', end: '09:00', label: '08:00 - 09:00 น.' },
+  { id: '09:00-10:00', start: '09:00', end: '10:00', label: '09:00 - 10:00 น.' },
+  { id: '10:00-11:00', start: '10:00', end: '11:00', label: '10:00 - 11:00 น.' },
+  { id: '11:00-12:00', start: '11:00', end: '12:00', label: '11:00 - 12:00 น.' },
+  { id: '12:00-13:00', start: '12:00', end: '13:00', label: '12:00 - 13:00 น.' },
+  { id: '13:00-14:00', start: '13:00', end: '14:00', label: '13:00 - 14:00 น.' },
+  { id: '14:00-15:00', start: '14:00', end: '15:00', label: '14:00 - 15:00 น.' },
+  { id: '15:00-16:00', start: '15:00', end: '16:00', label: '15:00 - 16:00 น.' },
+  { id: '16:00-17:00', start: '16:00', end: '17:00', label: '16:00 - 17:00 น.' },
+];
+
+export const APPROVAL_STATUS_META: Record<
+  ApprovalStatus,
+  { label: string; shortLabel: string }
+> = {
+  ready: {
+    label: 'พร้อมนัดหมาย (อนุมัติแล้ว)',
+    shortLabel: 'พร้อมนัดหมาย',
+  },
+  pending: {
+    label: 'รอการอนุมัติ',
+    shortLabel: 'รอการอนุมัติ',
+  },
+  unavailable: {
+    label: 'ยังไม่พร้อมนัดหมาย',
+    shortLabel: 'ยังไม่พร้อม',
+  },
+};
+
+export function getMondayIso(referenceDate = new Date()): string {
+  const d = new Date(
+    Date.UTC(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate())
+  );
+  const day = d.getUTCDay();
+  const diff = day === 0 ? -6 : 1 - day;
+  d.setUTCDate(d.getUTCDate() + diff);
+  return d.toISOString().slice(0, 10);
+}
+
+export function addDaysIso(isoDate: string, days: number): string {
+  const parts = isoDate.split('-').map(Number);
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+export function formatThaiDateShort(isoDate: string): string {
+  const parts = isoDate.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return isoDate;
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  const months = [
+    'ม.ค.',
+    'ก.พ.',
+    'มี.ค.',
+    'เม.ย.',
+    'พ.ค.',
+    'มิ.ย.',
+    'ก.ค.',
+    'ส.ค.',
+    'ก.ย.',
+    'ต.ค.',
+    'พ.ย.',
+    'ธ.ค.',
+  ];
+  return `${d.getUTCDate()} ${months[d.getUTCMonth()]}`;
+}
+
+export function formatWeekRangeThai(weekStart: string): string {
+  const end = addDaysIso(weekStart, 6);
+  const startParts = weekStart.split('-').map(Number);
+  const buddhistYear = startParts[0] + 543;
+  return `${formatThaiDateShort(weekStart)} – ${formatThaiDateShort(end)} ${buddhistYear}`;
+}
+
+export function createDefaultMembers(count = 3): TeamMember[] {
+  const safeCount = Math.min(MAX_MEMBERS, Math.max(MIN_MEMBERS, Math.floor(count)));
+  return Array.from({ length: safeCount }, (_, idx) => ({
+    id: `m${idx + 1}`,
+    name: `สมาชิกคนที่ ${idx + 1}`,
+    role: 'ทีมงาน',
+    shortLabel: `คนที่ ${idx + 1}`,
+  }));
+}
+
+export function createEmptyAvailability(members: TeamMember[] = createDefaultMembers()): AvailabilityMap {
+  const map = {} as AvailabilityMap;
+  for (const day of DAYS) {
+    const daySlots = {} as Record<TimeSlotId, Record<MemberId, boolean>>;
+    for (const slot of TIME_SLOTS) {
+      const cell: Record<MemberId, boolean> = {};
+      for (const m of members) {
+        cell[m.id] = false;
+      }
+      daySlots[slot.id] = cell;
+    }
+    map[day.key] = daySlots;
+  }
+  return map;
+}
+
+export function createDefaultApprovals(): Record<DayKey, DayApproval> {
+  const approvals = {} as Record<DayKey, DayApproval>;
+  for (const day of DAYS) {
+    approvals[day.key] = {
+      status: 'pending',
+      approvedSlot: '',
+      approverName: '',
+      note: '',
+      updatedAt: null,
+    };
+  }
+  return approvals;
+}
+
+export function createInitialWorkspaceState(
+  roomId: string,
+  weekStart: string,
+  teamName?: string,
+  members?: TeamMember[]
+): WorkspaceState {
+  const finalMembers = members && members.length > 0 ? members : createDefaultMembers(3);
+  return {
+    roomId,
+    teamName: teamName?.trim() || (roomId === 'team-default' ? 'ทีมหลักของฉัน' : `ทีม ${roomId}`),
+    weekStart,
+    members: finalMembers,
+    availability: createEmptyAvailability(finalMembers),
+    approvals: createDefaultApprovals(),
+    updatedAt: new Date().toISOString(),
+    version: 1,
+  };
+}
+
+export function normalizeWorkspaceState(raw: WorkspaceState): WorkspaceState {
+  const members =
+    Array.isArray(raw.members) && raw.members.length >= MIN_MEMBERS
+      ? raw.members.slice(0, MAX_MEMBERS)
+      : createDefaultMembers(3);
+
+  const availability = createEmptyAvailability(members);
+  for (const day of DAYS) {
+    for (const slot of TIME_SLOTS) {
+      const oldCell = raw.availability?.[day.key]?.[slot.id];
+      for (const m of members) {
+        availability[day.key][slot.id][m.id] = Boolean(oldCell?.[m.id]);
+      }
+    }
+  }
+
+  const approvals = createDefaultApprovals();
+  for (const day of DAYS) {
+    const oldAppr = raw.approvals?.[day.key];
+    if (oldAppr) {
+      approvals[day.key] = {
+        status: isValidApprovalStatus(oldAppr.status) ? oldAppr.status : 'pending',
+        approvedSlot: isValidTimeSlotId(oldAppr.approvedSlot) ? oldAppr.approvedSlot : '',
+        approverName: typeof oldAppr.approverName === 'string' ? oldAppr.approverName : '',
+        note: typeof oldAppr.note === 'string' ? oldAppr.note : '',
+        updatedAt: typeof oldAppr.updatedAt === 'string' ? oldAppr.updatedAt : null,
+      };
+    }
+  }
+
+  return {
+    roomId: sanitizeRoomId(raw.roomId),
+    teamName:
+      typeof raw.teamName === 'string' && raw.teamName.trim()
+        ? raw.teamName.trim().slice(0, 60)
+        : raw.roomId === 'team-default'
+          ? 'ทีมหลักของฉัน'
+          : `ทีม ${raw.roomId}`,
+    weekStart: isValidIsoDate(raw.weekStart) ? raw.weekStart : getMondayIso(),
+    members,
+    availability,
+    approvals,
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+    version: typeof raw.version === 'number' ? raw.version : 1,
+  };
+}
+
+export function computeDaySummaries(state: WorkspaceState): DayMatchSummary[] {
+  const totalMembers = Math.max(1, state.members.length);
+  const nearThreshold = totalMembers <= 2 ? totalMembers : Math.max(2, Math.ceil(totalMembers * 0.65));
+
+  const raw = DAYS.map((day) => {
+    const daySlots = state.availability[day.key];
+    const fullMatchSlots: TimeSlotId[] = [];
+    const nearMatchSlots: TimeSlotId[] = [];
+    let totalAvailablePersonHours = 0;
+    let bestSlot: TimeSlotId | null = null;
+    let bestSlotCount = 0;
+
+    for (const slot of TIME_SLOTS) {
+      const cell = daySlots?.[slot.id] ?? {};
+      let count = 0;
+      for (const m of state.members) {
+        if (cell[m.id]) count += 1;
+      }
+      totalAvailablePersonHours += count;
+
+      if (count === totalMembers) {
+        fullMatchSlots.push(slot.id);
+      } else if (count >= nearThreshold) {
+        nearMatchSlots.push(slot.id);
+      }
+
+      if (count > bestSlotCount) {
+        bestSlotCount = count;
+        bestSlot = slot.id;
+      }
+    }
+
+    const dateIso = addDaysIso(state.weekStart, day.offsetFromMonday);
+    return {
+      day: day.key,
+      label: day.label,
+      shortLabel: day.shortLabel,
+      dateIso,
+      dateDisplay: formatThaiDateShort(dateIso),
+      fullMatchSlots,
+      nearMatchSlots,
+      totalAvailablePersonHours,
+      bestSlot,
+      bestSlotCount,
+      approval: state.approvals[day.key],
+      rank: 0,
+    };
+  });
+
+  const rankedOrder = [...raw].sort((a, b) => {
+    if (b.fullMatchSlots.length !== a.fullMatchSlots.length) {
+      return b.fullMatchSlots.length - a.fullMatchSlots.length;
+    }
+    if (b.nearMatchSlots.length !== a.nearMatchSlots.length) {
+      return b.nearMatchSlots.length - a.nearMatchSlots.length;
+    }
+    if (b.bestSlotCount !== a.bestSlotCount) {
+      return b.bestSlotCount - a.bestSlotCount;
+    }
+    return b.totalAvailablePersonHours - a.totalAvailablePersonHours;
+  });
+
+  const rankByDay = new Map<DayKey, number>();
+  rankedOrder.forEach((item, index) => {
+    const hasAnyAvailability = item.totalAvailablePersonHours > 0;
+    rankByDay.set(item.day, hasAnyAvailability ? index + 1 : 0);
+  });
+
+  return raw.map((item) => ({
+    ...item,
+    rank: rankByDay.get(item.day) ?? 0,
+  }));
+}
+
+export function isValidDayKey(value: unknown): value is DayKey {
+  return typeof value === 'string' && DAYS.some((d) => d.key === value);
+}
+
+export function isValidTimeSlotId(value: unknown): value is TimeSlotId {
+  return typeof value === 'string' && TIME_SLOTS.some((t) => t.id === value);
+}
+
+export function isValidMemberId(value: unknown): value is MemberId {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,24}$/.test(value);
+}
+
+export function isValidApprovalStatus(value: unknown): value is ApprovalStatus {
+  return value === 'ready' || value === 'pending' || value === 'unavailable';
+}
+
+export function isValidIsoDate(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+export function sanitizeRoomId(value: unknown): string {
+  if (typeof value !== 'string') return 'team-default';
+  const cleaned = value.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  return cleaned.length > 0 ? cleaned.slice(0, 60) : 'team-default';
+}

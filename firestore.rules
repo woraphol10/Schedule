@@ -1,0 +1,167 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 60 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUid(uid) {
+      return uid is string && uid.size() >= 1 && uid.size() <= 128 && uid.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidWeekId(weekId) {
+      return weekId is string && weekId.size() == 10 && weekId.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidMemberItem(member) {
+      return member is map
+        && member.keys().hasAll(['id', 'name', 'role', 'shortLabel'])
+        && member.keys().hasOnly(['id', 'name', 'role', 'shortLabel'])
+        && isValidId(member.id)
+        && member.name is string && member.name.size() >= 1 && member.name.size() <= 40
+        && member.role is string && member.role.size() >= 1 && member.role.size() <= 40
+        && member.shortLabel is string && member.shortLabel.size() >= 1 && member.shortLabel.size() <= 14;
+    }
+
+    function isValidTeam(data, teamId) {
+      return data.keys().hasAll(['roomId', 'teamName', 'ownerId', 'members', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['roomId', 'teamName', 'ownerId', 'members', 'createdAt', 'updatedAt'])
+        && data.roomId == teamId
+        && isValidId(data.roomId)
+        && data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 60
+        && isValidUid(data.ownerId)
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 12
+        && isValidMemberItem(data.members[0])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCollaborator(data, uid) {
+      return data.keys().hasAll(['uid', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'joinedAt'])
+        && data.uid == uid
+        && isValidUid(data.uid)
+        && (data.role == 'owner' || data.role == 'member')
+        && data.joinedAt is timestamp
+        && data.joinedAt == request.time;
+    }
+
+    function isValidWeek(data, weekStart) {
+      return data.keys().hasAll(['weekStart', 'availability', 'approvals', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['weekStart', 'availability', 'approvals', 'updatedAt', 'updatedBy'])
+        && data.weekStart == weekStart
+        && isValidWeekId(data.weekStart)
+        && data.availability is map
+        && data.availability.keys().hasAll(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'])
+        && data.availability.keys().hasOnly(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'])
+        && data.approvals is map
+        && data.approvals.keys().hasAll(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'])
+        && data.approvals.keys().hasOnly(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'])
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time
+        && data.updatedBy == request.auth.uid;
+    }
+
+    function isTeamCollaborator(teamId) {
+      return exists(/databases/$(database)/documents/teams/$(teamId)/collaborators/$(request.auth.uid));
+    }
+
+    function isTeamOwner(teamId) {
+      return get(/databases/$(database)/documents/teams/$(teamId)).data.ownerId == request.auth.uid;
+    }
+
+    match /teams/{teamId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(teamId)
+        && (
+          (resource == null && teamId == 'team_' + request.auth.uid) ||
+          (resource != null && (existing().ownerId == request.auth.uid || isTeamCollaborator(teamId)))
+        );
+
+      allow list: if isSignedIn() && isVerified()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && isVerified() && isValidId(teamId)
+        && isValidTeam(incoming(), teamId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() && isVerified() && isValidId(teamId)
+        && isValidTeam(incoming(), teamId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().roomId == existing().roomId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['teamName', 'updatedAt'])) ||
+          ((existing().ownerId == request.auth.uid || isTeamCollaborator(teamId)) && incoming().diff(existing()).affectedKeys().hasOnly(['members', 'updatedAt'])) ||
+          (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['teamName', 'members', 'updatedAt']))
+        );
+
+      allow delete: if false;
+
+      match /collaborators/{uid} {
+        allow get: if isSignedIn() && isVerified() && isValidId(teamId) && isValidUid(uid)
+          && (uid == request.auth.uid || isTeamOwner(teamId));
+
+        allow list: if false;
+
+        allow create: if isSignedIn() && isVerified() && isValidId(teamId) && isValidUid(uid)
+          && uid == request.auth.uid
+          && isValidCollaborator(incoming(), uid)
+          && exists(/databases/$(database)/documents/teams/$(teamId))
+          && (incoming().role == 'member' || isTeamOwner(teamId));
+
+        allow update, delete: if false;
+      }
+
+      match /weeks/{weekStart} {
+        allow get: if isSignedIn() && isVerified() && isValidId(teamId) && isValidWeekId(weekStart)
+          && isTeamCollaborator(teamId);
+
+        allow list: if false;
+
+        allow create: if isSignedIn() && isVerified() && isValidId(teamId) && isValidWeekId(weekStart)
+          && isValidWeek(incoming(), weekStart)
+          && isTeamCollaborator(teamId);
+
+        allow update: if isSignedIn() && isVerified() && isValidId(teamId) && isValidWeekId(weekStart)
+          && isValidWeek(incoming(), weekStart)
+          && isTeamCollaborator(teamId)
+          && incoming().weekStart == existing().weekStart
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['availability', 'updatedAt', 'updatedBy']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['approvals', 'updatedAt', 'updatedBy']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['availability', 'approvals', 'updatedAt', 'updatedBy'])
+          );
+
+        allow delete: if false;
+      }
+    }
+  }
+}
