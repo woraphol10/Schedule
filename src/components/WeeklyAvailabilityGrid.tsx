@@ -57,22 +57,26 @@ interface WeeklyAvailabilityGridProps {
 }
 
 const COLOR_PALETTE = [
-  { dot: 'bg-blue-600', text: 'text-blue-700' },
-  { dot: 'bg-teal-600', text: 'text-teal-700' },
-  { dot: 'bg-indigo-600', text: 'text-indigo-700' },
-  { dot: 'bg-violet-600', text: 'text-violet-700' },
-  { dot: 'bg-rose-600', text: 'text-rose-700' },
-  { dot: 'bg-sky-600', text: 'text-sky-700' },
-  { dot: 'bg-cyan-700', text: 'text-cyan-800' },
-  { dot: 'bg-fuchsia-600', text: 'text-fuchsia-700' },
-  { dot: 'bg-orange-600', text: 'text-orange-700' },
-  { dot: 'bg-emerald-700', text: 'text-emerald-800' },
-  { dot: 'bg-slate-700', text: 'text-slate-800' },
-  { dot: 'bg-pink-600', text: 'text-pink-700' },
+  { id: 'blue', label: 'น้ำเงิน', dot: 'bg-blue-600', text: 'text-blue-700' },
+  { id: 'teal', label: 'เขียวน้ำทะเล', dot: 'bg-teal-600', text: 'text-teal-700' },
+  { id: 'indigo', label: 'คราม', dot: 'bg-indigo-600', text: 'text-indigo-700' },
+  { id: 'violet', label: 'ม่วง', dot: 'bg-violet-600', text: 'text-violet-700' },
+  { id: 'rose', label: 'แดงกุหลาบ', dot: 'bg-rose-600', text: 'text-rose-700' },
+  { id: 'sky', label: 'ฟ้า', dot: 'bg-sky-600', text: 'text-sky-700' },
+  { id: 'cyan', label: 'ฟ้าอมเขียว', dot: 'bg-cyan-700', text: 'text-cyan-800' },
+  { id: 'fuchsia', label: 'บานเย็น', dot: 'bg-fuchsia-600', text: 'text-fuchsia-700' },
+  { id: 'orange', label: 'ส้ม', dot: 'bg-orange-600', text: 'text-orange-700' },
+  { id: 'emerald', label: 'เขียวมรกต', dot: 'bg-emerald-700', text: 'text-emerald-800' },
+  { id: 'slate', label: 'เทาเข้ม', dot: 'bg-slate-700', text: 'text-slate-800' },
+  { id: 'pink', label: 'ชมพู', dot: 'bg-pink-600', text: 'text-pink-700' },
 ];
 
-function getMemberColor(index: number) {
-  return COLOR_PALETTE[index % COLOR_PALETTE.length];
+function getMemberColor(member: TeamMember | null | undefined, index: number) {
+  if (member?.color) {
+    const matched = COLOR_PALETTE.find((c) => c.id === member.color);
+    if (matched) return matched;
+  }
+  return COLOR_PALETTE[Math.max(0, index) % COLOR_PALETTE.length];
 }
 
 function formatTimeOnlyThai(iso: string | null): string {
@@ -301,7 +305,7 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-lg border border-blue-200/80 bg-white/90 p-1.5">
           {state.members.map((member, idx) => {
             const isActive = activeActor === member.id;
-            const palette = getMemberColor(idx);
+            const palette = getMemberColor(member, idx);
             return (
               <button
                 key={member.id}
@@ -314,8 +318,8 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
                 }`}
               >
                 <span
-                  className={`h-2.5 w-2.5 rounded-full ${
-                    isActive ? 'bg-white' : palette.dot
+                  className={`h-2.5 w-2.5 rounded-full ${palette.dot} ${
+                    isActive ? 'ring-2 ring-white' : ''
                   }`}
                 />
                 <span>{member.name}</span>
@@ -349,7 +353,7 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
         </div>
       </div>
 
-      {/* Dynamic Member Management Form (Add / Remove / Rename) */}
+      {/* Dynamic Member Management Form (Add / Remove / Rename / Color) */}
       {editingMembers && (
         <form
           onSubmit={handleSaveMembers}
@@ -358,7 +362,7 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                ปรับจำนวนและรายชื่อสมาชิกในทีม ({draftMembers.length} / {MAX_MEMBERS} คน)
+                ปรับจำนวน รายชื่อ และสีประจำตัวสมาชิก ({draftMembers.length} / {MAX_MEMBERS} คน)
               </h3>
               <p className="text-xs text-slate-500">
                 เพิ่มหรือลบสมาชิกได้ตามขนาดทีมในอนาคต (ขั้นต่ำ {MIN_MEMBERS} คน สูงสุด {MAX_MEMBERS} คน)
@@ -377,37 +381,61 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {draftMembers.map((member, index) => {
-              const palette = getMemberColor(index);
+              const palette = getMemberColor(member, index);
               return (
                 <div
                   key={member.id}
-                  className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2"
+                  className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5"
                 >
-                  <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${palette.dot}`} />
-                  <input
-                    type="text"
-                    value={member.name}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setDraftMembers((prev) =>
-                        prev.map((item) =>
-                          item.id === member.id ? { ...item, name: val } : item
-                        )
+                  <div className="flex items-center gap-2">
+                    <span className={`h-3 w-3 shrink-0 rounded-full ${palette.dot}`} />
+                    <input
+                      type="text"
+                      value={member.name}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDraftMembers((prev) =>
+                          prev.map((item) =>
+                            item.id === member.id ? { ...item, name: val } : item
+                          )
+                        );
+                      }}
+                      maxLength={40}
+                      className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                      placeholder={`สมาชิกคนที่ ${index + 1}`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveDraftMember(member.id)}
+                      disabled={draftMembers.length <= MIN_MEMBERS}
+                      className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
+                      title="ลบสมาชิกคนนี้"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1 pl-5">
+                    {COLOR_PALETTE.map((c) => {
+                      const selected = palette.id === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          title={c.label}
+                          onClick={() =>
+                            setDraftMembers((prev) =>
+                              prev.map((item) =>
+                                item.id === member.id ? { ...item, color: c.id } : item
+                              )
+                            )
+                          }
+                          className={`h-4 w-4 rounded-full transition-transform hover:scale-110 ${c.dot} ${
+                            selected ? 'ring-2 ring-slate-900 ring-offset-1 scale-110' : 'opacity-75 hover:opacity-100'
+                          }`}
+                        />
                       );
-                    }}
-                    maxLength={40}
-                    className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-                    placeholder={`สมาชิกคนที่ ${index + 1}`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveDraftMember(member.id)}
-                    disabled={draftMembers.length <= MIN_MEMBERS}
-                    className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
-                    title="ลบสมาชิกคนนี้"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                    })}
+                  </div>
                 </div>
               );
             })}
@@ -440,7 +468,7 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
           {activeMember ? (
             <span>
               กำลังลงเวลาในนาม{' '}
-              <strong className={getMemberColor(activeMemberIndex).text}>
+              <strong className={getMemberColor(activeMember, activeMemberIndex).text}>
                 {activeMember.name}
               </strong>{' '}
               — คลิกหรือลากบนช่องเวลา 08:00–17:00 น. เพื่อสลับสถานะว่าง
@@ -579,7 +607,7 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
                         <div className="flex flex-wrap items-center gap-1">
                           {state.members.map((member, idx) => {
                             const isFree = Boolean(cell[member.id]);
-                            const palette = getMemberColor(idx);
+                            const palette = getMemberColor(member, idx);
                             return (
                               <span
                                 key={member.id}
@@ -597,12 +625,14 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
                         </div>
 
                         <span
-                          className={`font-mono-tabular shrink-0 text-xs font-semibold ${
+                          className={`font-mono-tabular shrink-0 text-xs font-bold ${
                             availableCount === totalMembers
                               ? 'text-emerald-700'
                               : availableCount >= nearThreshold && availableCount > 0
                                 ? 'text-amber-700'
-                                : 'text-slate-400'
+                                : availableCount > 0
+                                  ? 'text-blue-700'
+                                  : 'text-slate-400'
                           }`}
                         >
                           {availableCount}/{totalMembers}
@@ -634,17 +664,25 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
                     key={`summary-${day.key}`}
                     className="border-r border-slate-200 px-2.5 py-2.5 align-top last:border-r-0"
                   >
-                    <div className="font-mono-tabular text-xs font-semibold text-slate-900">
-                      ว่างครบ {totalMembers}/{totalMembers}: {summary.fullMatchSlots.length} ชม.
+                    <div
+                      className={`font-mono-tabular text-sm font-bold leading-tight ${
+                        summary.bestSlotCount === totalMembers
+                          ? 'text-emerald-700'
+                          : summary.bestSlotCount >= nearThreshold && summary.bestSlotCount > 0
+                            ? 'text-amber-700'
+                            : summary.bestSlotCount > 0
+                              ? 'text-blue-700'
+                              : 'text-slate-400'
+                      }`}
+                    >
+                      ว่างสูงสุด {summary.bestSlotCount}/{totalMembers} คน
                     </div>
-                    <div className="mt-0.5 text-[11px] text-slate-500">
+                    <div className="mt-1 text-[11px] text-slate-500">
                       {summary.fullMatchSlots.length > 0
-                        ? `แนะนำ ${summary.fullMatchSlots[0]}`
-                        : summary.nearMatchSlots.length > 0
-                          ? `ว่างส่วนใหญ่ ${summary.nearMatchSlots.length} ชม.`
-                          : summary.bestSlot
-                            ? `สูงสุด ${summary.bestSlot} (${summary.bestSlotCount}/${totalMembers})`
-                            : 'ยังไม่มีช่วงที่ตรงกัน'}
+                        ? `ว่างครบ ${summary.fullMatchSlots.length} ชม. (แนะนำ ${summary.fullMatchSlots[0]})`
+                        : summary.bestSlot
+                          ? `ช่วง ${summary.bestSlot} · ว่างครบ 0 ชม.`
+                          : 'ยังไม่มีข้อมูลเวลาว่าง'}
                     </div>
                   </td>
                 );

@@ -36,6 +36,7 @@ export interface TeamMember {
   name: string;
   role: string;
   shortLabel: string;
+  color?: string;
 }
 
 export interface DayApproval {
@@ -231,7 +232,24 @@ export function createInitialWorkspaceState(
 export function normalizeWorkspaceState(raw: WorkspaceState): WorkspaceState {
   const members =
     Array.isArray(raw.members) && raw.members.length >= MIN_MEMBERS
-      ? raw.members.slice(0, MAX_MEMBERS)
+      ? raw.members.slice(0, MAX_MEMBERS).map((m, idx) => ({
+          id: isValidMemberId(m?.id) ? m.id : `m${idx + 1}`,
+          name:
+            typeof m?.name === 'string' && m.name.trim()
+              ? m.name.trim().slice(0, 40)
+              : `สมาชิกคนที่ ${idx + 1}`,
+          role: typeof m?.role === 'string' && m.role.trim() ? m.role.trim().slice(0, 40) : 'ทีมงาน',
+          shortLabel:
+            typeof m?.shortLabel === 'string' && m.shortLabel.trim()
+              ? m.shortLabel.trim().slice(0, 14)
+              : (typeof m?.name === 'string' && m.name.trim()
+                  ? m.name.trim()
+                  : `คนที่ ${idx + 1}`
+                ).slice(0, 14),
+          ...(typeof m?.color === 'string' && /^[a-z0-9_-]{2,24}$/i.test(m.color)
+            ? { color: m.color }
+            : {}),
+        }))
       : createDefaultMembers(3);
 
   const availability = createEmptyAvailability(members);

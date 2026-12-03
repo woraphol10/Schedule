@@ -463,72 +463,88 @@ export function usePortableWorkspace(
     [safeRoomId, safeWeek]
   );
 
+  const syncLocalAndRefs = useCallback(
+    (next: WorkspaceState, options?: { updateTeam?: boolean; updateWeek?: boolean }) => {
+      stateRef.current = next;
+      if (options?.updateTeam) {
+        teamPartRef.current = {
+          teamName: next.teamName,
+          members: next.members,
+        };
+      }
+      if (options?.updateWeek) {
+        weekPartRef.current = {
+          roomId: next.roomId,
+          weekStart: next.weekStart,
+          availability: next.availability,
+          approvals: next.approvals,
+          version: next.version,
+          updatedAt: next.updatedAt,
+        };
+      }
+      setState(next);
+      saveLocalWorkspace(next);
+      broadcastTabSync(next);
+    },
+    [broadcastTabSync]
+  );
+
   const toggleAvailability = useCallback(
     (day: DayKey, slot: TimeSlotId, memberId: MemberId, available: boolean) => {
-      let nextSnapshot: WorkspaceState = stateRef.current;
-      setState((prev) => {
-        const next: WorkspaceState = {
-          ...prev,
-          availability: {
-            ...prev.availability,
-            [day]: {
-              ...prev.availability[day],
-              [slot]: {
-                ...prev.availability[day][slot],
-                [memberId]: available,
-              },
+      const prev = stateRef.current;
+      const next: WorkspaceState = {
+        ...prev,
+        availability: {
+          ...prev.availability,
+          [day]: {
+            ...prev.availability[day],
+            [slot]: {
+              ...prev.availability[day][slot],
+              [memberId]: available,
             },
           },
-          updatedAt: new Date().toISOString(),
-          version: prev.version + 1,
-        };
-        nextSnapshot = next;
-        saveLocalWorkspace(next);
-        broadcastTabSync(next);
-        return next;
-      });
+        },
+        updatedAt: new Date().toISOString(),
+        version: prev.version + 1,
+      };
+      syncLocalAndRefs(next, { updateWeek: true });
 
       void persistWeekUpdate(
         { [`availability.${day}.${slot}.${memberId}`]: available },
-        nextSnapshot
+        next
       );
     },
-    [broadcastTabSync, persistWeekUpdate]
+    [persistWeekUpdate, syncLocalAndRefs]
   );
 
   const bulkSetAvailability = useCallback(
     (memberId: MemberId, updates: Array<{ day: DayKey; slot: TimeSlotId; available: boolean }>) => {
-      let nextSnapshot: WorkspaceState = stateRef.current;
-      setState((prev) => {
-        const nextAvailability = { ...prev.availability };
-        for (const item of updates) {
-          nextAvailability[item.day] = {
-            ...nextAvailability[item.day],
-            [item.slot]: {
-              ...nextAvailability[item.day][item.slot],
-              [memberId]: item.available,
-            },
-          };
-        }
-        const next: WorkspaceState = {
-          ...prev,
-          availability: nextAvailability,
-          updatedAt: new Date().toISOString(),
-          version: prev.version + 1,
+      const prev = stateRef.current;
+      const nextAvailability = { ...prev.availability };
+      for (const item of updates) {
+        nextAvailability[item.day] = {
+          ...nextAvailability[item.day],
+          [item.slot]: {
+            ...nextAvailability[item.day][item.slot],
+            [memberId]: item.available,
+          },
         };
-        nextSnapshot = next;
-        saveLocalWorkspace(next);
-        broadcastTabSync(next);
-        return next;
-      });
+      }
+      const next: WorkspaceState = {
+        ...prev,
+        availability: nextAvailability,
+        updatedAt: new Date().toISOString(),
+        version: prev.version + 1,
+      };
+      syncLocalAndRefs(next, { updateWeek: true });
 
       const dotFields: Record<string, unknown> = {};
       for (const item of updates) {
         dotFields[`availability.${item.day}.${item.slot}.${memberId}`] = item.available;
       }
-      void persistWeekUpdate(dotFields, nextSnapshot);
+      void persistWeekUpdate(dotFields, next);
     },
-    [broadcastTabSync, persistWeekUpdate]
+    [persistWeekUpdate, syncLocalAndRefs]
   );
 
   const updateApproval = useCallback(
@@ -539,6 +555,7 @@ export function usePortableWorkspace(
       approverName: string,
       note: string
     ) => {
+      const prev = stateRef.current;
       const nextApproval: DayApproval = {
         status,
         approvedSlot,
@@ -546,66 +563,54 @@ export function usePortableWorkspace(
         note: note.trim().slice(0, 200),
         updatedAt: new Date().toISOString(),
       };
+      const next: WorkspaceState = {
+        ...prev,
+        approvals: {
+          ...prev.approvals,
+          [day]: nextApproval,
+        },
+        updatedAt: nextApproval.updatedAt!,
+        version: prev.version + 1,
+      };
+      syncLocalAndRefs(next, { updateWeek: true });
 
-      let nextSnapshot: WorkspaceState = stateRef.current;
-      setState((prev) => {
-        const next: WorkspaceState = {
-          ...prev,
-          approvals: {
-            ...prev.approvals,
-            [day]: nextApproval,
-          },
-          updatedAt: nextApproval.updatedAt!,
-          version: prev.version + 1,
-        };
-        nextSnapshot = next;
-        saveLocalWorkspace(next);
-        broadcastTabSync(next);
-        return next;
-      });
-
-      void persistWeekUpdate({ [`approvals.${day}`]: nextApproval }, nextSnapshot);
+      void persistWeekUpdate({ [`approvals.${day}`]: nextApproval }, next);
     },
-    [broadcastTabSync, persistWeekUpdate]
+    [persistWeekUpdate, syncLocalAndRefs]
   );
 
   const updateMembers = useCallback(
     (members: TeamMember[]) => {
-      let nextSnapshot: WorkspaceState = stateRef.current;
-      setState((prev) => {
-        const nextAvailability = createEmptyAvailability(members);
-        for (const day of DAYS) {
-          for (const slot of TIME_SLOTS) {
-            for (const m of members) {
-              nextAvailability[day.key][slot.id][m.id] = Boolean(
-                prev.availability[day.key]?.[slot.id]?.[m.id]
-              );
-            }
+      const prev = stateRef.current;
+      const nextAvailability = createEmptyAvailability(members);
+      for (const day of DAYS) {
+        for (const slot of TIME_SLOTS) {
+          for (const m of members) {
+            nextAvailability[day.key][slot.id][m.id] = Boolean(
+              prev.availability[day.key]?.[slot.id]?.[m.id]
+            );
           }
         }
-        const next: WorkspaceState = {
-          ...prev,
-          members,
-          availability: nextAvailability,
-          updatedAt: new Date().toISOString(),
-          version: prev.version + 1,
-        };
-        nextSnapshot = next;
-        saveLocalWorkspace(next);
-        broadcastTabSync(next);
-        return next;
-      });
+      }
+      const next: WorkspaceState = {
+        ...prev,
+        members,
+        availability: nextAvailability,
+        updatedAt: new Date().toISOString(),
+        version: prev.version + 1,
+      };
+      syncLocalAndRefs(next, { updateTeam: true, updateWeek: true });
 
       void (async () => {
         const teamRef = doc(db, 'teams', safeRoomId);
         const weekRef = doc(db, 'teams', safeRoomId, 'weeks', safeWeek);
         try {
-          const teamSnap = await getDoc(teamRef);
+          const [teamSnap, weekSnap] = await Promise.all([getDoc(teamRef), getDoc(weekRef)]);
           const batch = writeBatch(db);
           if (!teamSnap.exists()) {
             batch.set(teamRef, {
               roomId: safeRoomId,
-              teamName: nextSnapshot.teamName,
+              teamName: next.teamName,
               members,
               updatedAt: serverTimestamp(),
             });
@@ -615,19 +620,18 @@ export function usePortableWorkspace(
               updatedAt: serverTimestamp(),
             });
           }
-          const weekSnap = await getDoc(weekRef);
           if (!weekSnap.exists()) {
             batch.set(weekRef, {
               roomId: safeRoomId,
               weekStart: safeWeek,
-              availability: nextSnapshot.availability,
-              approvals: nextSnapshot.approvals,
-              version: Math.max(1, nextSnapshot.version),
+              availability: next.availability,
+              approvals: next.approvals,
+              version: Math.max(1, next.version),
               updatedAt: serverTimestamp(),
             });
           } else {
             batch.update(weekRef, {
-              availability: nextSnapshot.availability,
+              availability: next.availability,
               version: increment(1),
               updatedAt: serverTimestamp(),
             });
@@ -640,25 +644,20 @@ export function usePortableWorkspace(
         }
       })();
     },
-    [safeRoomId, safeWeek, broadcastTabSync]
+    [safeRoomId, safeWeek, syncLocalAndRefs]
   );
 
   const renameTeam = useCallback(
     (teamName: string) => {
-      const cleanName = (teamName.trim() || stateRef.current.teamName).slice(0, 60);
-      let nextSnapshot: WorkspaceState = stateRef.current;
-      setState((prev) => {
-        const next: WorkspaceState = {
-          ...prev,
-          teamName: cleanName,
-          updatedAt: new Date().toISOString(),
-          version: prev.version + 1,
-        };
-        nextSnapshot = next;
-        saveLocalWorkspace(next);
-        broadcastTabSync(next);
-        return next;
-      });
+      const prev = stateRef.current;
+      const cleanName = (teamName.trim() || prev.teamName).slice(0, 60);
+      const next: WorkspaceState = {
+        ...prev,
+        teamName: cleanName,
+        updatedAt: new Date().toISOString(),
+        version: prev.version + 1,
+      };
+      syncLocalAndRefs(next, { updateTeam: true });
 
       void (async () => {
         const teamRef = doc(db, 'teams', safeRoomId);
@@ -670,67 +669,66 @@ export function usePortableWorkspace(
         } catch (err) {
           const code = (err as { code?: string })?.code;
           if (code === 'not-found') {
-            await ensureFirestoreDocs(nextSnapshot);
+            await ensureFirestoreDocs(next);
           }
         }
       })();
     },
-    [safeRoomId, broadcastTabSync, ensureFirestoreDocs]
+    [safeRoomId, ensureFirestoreDocs, syncLocalAndRefs]
   );
 
   const clearWorkspace = useCallback(
     (scope: ClearScope, options?: { memberId?: MemberId; resetMembersToDefault?: boolean }) => {
-      let nextSnapshot: WorkspaceState = stateRef.current;
-      setState((prev) => {
-        let next: WorkspaceState;
-        if (scope === 'member-availability' && options?.memberId) {
-          const nextAvailability = { ...prev.availability };
-          for (const day of DAYS) {
-            nextAvailability[day.key] = { ...nextAvailability[day.key] };
-            for (const slot of TIME_SLOTS) {
-              nextAvailability[day.key][slot.id] = {
-                ...nextAvailability[day.key][slot.id],
-                [options.memberId]: false,
-              };
-            }
+      const prev = stateRef.current;
+      let next: WorkspaceState;
+      if (scope === 'member-availability' && options?.memberId) {
+        const nextAvailability = { ...prev.availability };
+        for (const day of DAYS) {
+          nextAvailability[day.key] = { ...nextAvailability[day.key] };
+          for (const slot of TIME_SLOTS) {
+            nextAvailability[day.key][slot.id] = {
+              ...nextAvailability[day.key][slot.id],
+              [options.memberId]: false,
+            };
           }
-          next = {
-            ...prev,
-            availability: nextAvailability,
-            updatedAt: new Date().toISOString(),
-            version: prev.version + 1,
-          };
-        } else if (scope === 'all-availability') {
-          next = {
-            ...prev,
-            availability: createEmptyAvailability(prev.members),
-            updatedAt: new Date().toISOString(),
-            version: prev.version + 1,
-          };
-        } else if (scope === 'approvals') {
-          next = {
-            ...prev,
-            approvals: createDefaultApprovals(),
-            updatedAt: new Date().toISOString(),
-            version: prev.version + 1,
-          };
-        } else {
-          const nextMembers = options?.resetMembersToDefault
-            ? createDefaultMembers(3)
-            : prev.members;
-          next = {
-            ...prev,
-            members: nextMembers,
-            availability: createEmptyAvailability(nextMembers),
-            approvals: createDefaultApprovals(),
-            updatedAt: new Date().toISOString(),
-            version: prev.version + 1,
-          };
         }
-        nextSnapshot = next;
-        saveLocalWorkspace(next);
-        broadcastTabSync(next);
-        return next;
+        next = {
+          ...prev,
+          availability: nextAvailability,
+          updatedAt: new Date().toISOString(),
+          version: prev.version + 1,
+        };
+      } else if (scope === 'all-availability') {
+        next = {
+          ...prev,
+          availability: createEmptyAvailability(prev.members),
+          updatedAt: new Date().toISOString(),
+          version: prev.version + 1,
+        };
+      } else if (scope === 'approvals') {
+        next = {
+          ...prev,
+          approvals: createDefaultApprovals(),
+          updatedAt: new Date().toISOString(),
+          version: prev.version + 1,
+        };
+      } else {
+        const nextMembers = options?.resetMembersToDefault
+          ? createDefaultMembers(3)
+          : prev.members;
+        next = {
+          ...prev,
+          members: nextMembers,
+          availability: createEmptyAvailability(nextMembers),
+          approvals: createDefaultApprovals(),
+          updatedAt: new Date().toISOString(),
+          version: prev.version + 1,
+        };
+      }
+
+      syncLocalAndRefs(next, {
+        updateTeam: scope === 'all' && Boolean(options?.resetMembersToDefault),
+        updateWeek: true,
       });
 
       if (scope === 'member-availability' && options?.memberId) {
@@ -740,55 +738,58 @@ export function usePortableWorkspace(
             dotFields[`availability.${day.key}.${slot.id}.${options.memberId}`] = false;
           }
         }
-        void persistWeekUpdate(dotFields, nextSnapshot);
+        void persistWeekUpdate(dotFields, next);
       } else if (scope === 'all-availability') {
-        void persistWeekUpdate({ availability: nextSnapshot.availability }, nextSnapshot);
+        void persistWeekUpdate({ availability: next.availability }, next);
       } else if (scope === 'approvals') {
-        void persistWeekUpdate({ approvals: nextSnapshot.approvals }, nextSnapshot);
+        void persistWeekUpdate({ approvals: next.approvals }, next);
       } else {
         void (async () => {
           const teamRef = doc(db, 'teams', safeRoomId);
           const weekRef = doc(db, 'teams', safeRoomId, 'weeks', safeWeek);
-          const batch = writeBatch(db);
-          if (options?.resetMembersToDefault) {
-            const teamSnap = await getDoc(teamRef);
-            if (teamSnap.exists()) {
-              batch.update(teamRef, {
-                members: nextSnapshot.members,
-                updatedAt: serverTimestamp(),
-              });
-            } else {
+          try {
+            const [teamSnap, weekSnap] = await Promise.all([getDoc(teamRef), getDoc(weekRef)]);
+            const batch = writeBatch(db);
+            if (!teamSnap.exists()) {
               batch.set(teamRef, {
                 roomId: safeRoomId,
-                teamName: nextSnapshot.teamName,
-                members: nextSnapshot.members,
+                teamName: next.teamName,
+                members: next.members,
+                updatedAt: serverTimestamp(),
+              });
+            } else if (options?.resetMembersToDefault) {
+              batch.update(teamRef, {
+                members: next.members,
                 updatedAt: serverTimestamp(),
               });
             }
+            if (weekSnap.exists()) {
+              batch.update(weekRef, {
+                availability: next.availability,
+                approvals: next.approvals,
+                version: increment(1),
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              batch.set(weekRef, {
+                roomId: safeRoomId,
+                weekStart: safeWeek,
+                availability: next.availability,
+                approvals: next.approvals,
+                version: Math.max(1, next.version),
+                updatedAt: serverTimestamp(),
+              });
+            }
+            await batch.commit();
+          } catch (err) {
+            if (err instanceof Error && err.message.includes('Missing or insufficient permissions')) {
+              handleFirestoreError(err, OperationType.WRITE, `teams/${safeRoomId}/weeks/${safeWeek}`);
+            }
           }
-          const weekSnap = await getDoc(weekRef);
-          if (weekSnap.exists()) {
-            batch.update(weekRef, {
-              availability: nextSnapshot.availability,
-              approvals: nextSnapshot.approvals,
-              version: increment(1),
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            batch.set(weekRef, {
-              roomId: safeRoomId,
-              weekStart: safeWeek,
-              availability: nextSnapshot.availability,
-              approvals: nextSnapshot.approvals,
-              version: Math.max(1, nextSnapshot.version),
-              updatedAt: serverTimestamp(),
-            });
-          }
-          await batch.commit();
         })();
       }
     },
-    [safeRoomId, safeWeek, broadcastTabSync, persistWeekUpdate]
+    [safeRoomId, safeWeek, persistWeekUpdate, syncLocalAndRefs]
   );
 
   const createNewTeam = useCallback(
