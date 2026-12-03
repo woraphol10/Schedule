@@ -175,7 +175,7 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
               id="team-workspace-title"
               className="font-display text-lg font-semibold text-slate-900"
             >
-              จัดการห้องทีมและแชร์ลิงก์ (ซิงค์เรียลไทม์แยกแต่ละทีม)
+              จัดการห้องทีมและแชร์ลิงก์
             </h2>
             <p className="mt-1 text-xs text-slate-600">
               ข้อมูลทุกทีมถูกซิงค์แบบเรียลไทม์และบันทึกไว้อัตโนมัติโดยไม่ต้องล็อกอิน ส่งลิงก์ห้องให้สมาชิกทุกคนแก้ไขร่วมกันได้ทันที
