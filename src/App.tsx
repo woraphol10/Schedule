@@ -12,6 +12,7 @@ import {
 import { BestMatchSummary } from './components/BestMatchSummary.tsx';
 import { ClearDataModal } from './components/ClearDataModal.tsx';
 import type { ClearConfirmRequest } from './components/ClearDataModal.tsx';
+import { MemberDetailsModal } from './components/MemberDetailsModal.tsx';
 import { TeamWorkspaceModal } from './components/TeamWorkspaceModal.tsx';
 import type { SavedTeamBookmark } from './components/TeamWorkspaceModal.tsx';
 import { WeeklyAvailabilityGrid } from './components/WeeklyAvailabilityGrid.tsx';
@@ -20,12 +21,12 @@ import { usePortableWorkspace } from './hooks/usePortableWorkspace.ts';
 import { buildTeamRoomLink, decodeWorkspaceSnapshot } from './lib/shareSnapshot.ts';
 import {
   addDaysIso,
-  APPROVAL_STATUS_META,
   computeDaySummaries,
   createDefaultMembers,
   createInitialWorkspaceState,
   formatApprovedSlotsThai,
   formatWeekRangeThai,
+  getMemberColor,
   getMondayIso,
   sanitizeRoomId,
 } from './shared/schedule.ts';
@@ -96,6 +97,7 @@ export default function App() {
     loadSavedTeams(personalRoomId)
   );
   const [isTeamModalOpen, setIsTeamModalOpen] = useState(false);
+  const [isMemberModalOpen, setIsMemberModalOpen] = useState(false);
   const [clearRequest, setClearRequest] = useState<ClearConfirmRequest | null>(null);
   const [copiedRoomLink, setCopiedRoomLink] = useState(false);
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -178,6 +180,16 @@ export default function App() {
 
   const approvedDays = useMemo(
     () => summaries.filter((s) => s.approval.status === 'ready'),
+    [summaries]
+  );
+
+  const pendingDays = useMemo(
+    () => summaries.filter((s) => s.approval.status === 'pending'),
+    [summaries]
+  );
+
+  const unavailableDays = useMemo(
+    () => summaries.filter((s) => s.approval.status === 'unavailable'),
     [summaries]
   );
 
@@ -567,70 +579,145 @@ export default function App() {
 
         {/* 4-Column KPI Summary Strip */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {/* Card 1: Daily availability summary (how many people free each day) */}
           <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <div className="text-xs font-medium text-slate-500">วันที่ตรงกันมากที่สุด</div>
-            <div className="mt-1.5 font-display text-lg font-semibold text-slate-900">
-              {topDay ? `${topDay.label} (${topDay.dateDisplay})` : 'ยังไม่มีข้อมูลเวลาว่าง'}
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-medium text-slate-500">สรุปจำนวนคนว่างในแต่ละวัน</div>
+              {topDay && (
+                <span className="font-mono-tabular text-[11px] font-semibold text-emerald-700">
+                  สูงสุด: {topDay.shortLabel}
+                </span>
+              )}
             </div>
-            <div className="mt-1 font-mono-tabular text-xs text-slate-600">
-              {topDay
-                ? topDay.fullMatchSlots.length > 0
-                  ? `ว่างตรงกัน ${totalMembers}/${totalMembers} จำนวน ${topDay.fullMatchSlots.length} ชั่วโมง`
-                  : `ว่างสูงสุด ${topDay.bestSlotCount}/${totalMembers} คน`
-                : 'ข้อมูลถูกบันทึกและซิงค์อัตโนมัติจนกว่าจะกดล้าง'}
+            <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+              {summaries.map((item) => {
+                const isFull = item.bestSlotCount === totalMembers && totalMembers > 0;
+                return (
+                  <div
+                    key={`kpi-day-${item.day}`}
+                    className="flex items-center justify-between gap-1.5"
+                  >
+                    <span className="truncate text-slate-700">{item.shortLabel}</span>
+                    <span
+                      className={`font-mono-tabular shrink-0 font-semibold ${
+                        isFull
+                          ? 'text-emerald-700'
+                          : item.bestSlotCount > 0
+                            ? 'text-blue-700'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {item.bestSlotCount}/{totalMembers} คน
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <div className="text-xs font-medium text-slate-500">ช่วงเวลาแนะนำสูงสุด</div>
-            <div className="mt-1.5 font-mono-tabular text-lg font-semibold text-emerald-700">
-              {topDay?.bestSlot ? `${topDay.bestSlot} น.` : '—'}
-            </div>
-            <div className="mt-1 font-mono-tabular text-xs text-slate-600">
-              {topDay?.bestSlot
-                ? `พร้อมกัน ${topDay.bestSlotCount}/${totalMembers} คน`
-                : 'รอสมาชิกลงเวลาว่าง'}
-            </div>
-          </div>
-
+          {/* Card 2: Chronological approved days and times */}
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="text-xs font-medium text-slate-500">
-              สถานะอนุมัติพร้อมนัดหมาย (เรียลไทม์)
+              วันและเวลาที่ได้รับการอนุมัติ
             </div>
-            <div className="mt-1.5 font-mono-tabular text-lg font-semibold text-slate-900">
-              {approvedDays.length} / 7 วัน
-            </div>
-            <div className="mt-1 truncate text-xs text-slate-600">
-              {approvedDays.length > 0
-                ? `${approvedDays
-                    .map((d) => {
-                      const formatted = formatApprovedSlotsThai(d.approval.approvedSlot);
-                      return `${d.shortLabel}${formatted ? ` ${formatted}` : ''}`;
-                    })
-                    .join(' · ')}`
-                : APPROVAL_STATUS_META.pending.label}
-            </div>
+            {approvedDays.length > 0 ? (
+              <div className="mt-2 max-h-28 space-y-1.5 overflow-y-auto pr-0.5 text-xs">
+                {approvedDays.map((d) => {
+                  const formatted = formatApprovedSlotsThai(d.approval.approvedSlot);
+                  return (
+                    <div
+                      key={`kpi-approved-${d.day}`}
+                      className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 border-b border-slate-100 pb-1 last:border-b-0 last:pb-0"
+                    >
+                      <span className="font-semibold text-slate-900">
+                        {d.shortLabel} ({d.dateDisplay})
+                      </span>
+                      <span className="font-mono-tabular font-semibold text-emerald-700">
+                        {formatted || 'ยังไม่ระบุเวลา'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="mt-2 text-xs text-slate-500">
+                ยังไม่มีวันและเวลาที่ได้รับการอนุมัติในสัปดาห์นี้
+              </div>
+            )}
           </div>
 
+          {/* Card 3: Approved count vs Pending approval count */}
           <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <div className="text-xs font-medium text-slate-500">พื้นที่ข้อมูลทีม & สมาชิก</div>
-            <div className="mt-1.5 flex items-center gap-1.5 truncate font-display text-base font-semibold text-slate-900">
-              <Users className="h-4 w-4 shrink-0 text-blue-600" />
-              <span className="truncate">
-                {state.teamName} ({totalMembers} คน)
-              </span>
+            <div className="text-xs font-medium text-slate-500">สถานะอนุมัติพร้อมนัดหมาย</div>
+            <div className="mt-2 grid grid-cols-2 gap-2.5">
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2">
+                <div className="text-[11px] font-medium text-emerald-800">อนุมัติแล้ว</div>
+                <div className="font-mono-tabular text-lg font-bold text-emerald-700">
+                  {approvedDays.length} วัน
+                </div>
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2">
+                <div className="text-[11px] font-medium text-amber-800">รออนุมัติ</div>
+                <div className="font-mono-tabular text-lg font-bold text-amber-700">
+                  {pendingDays.length} วัน
+                </div>
+              </div>
             </div>
-            <div className="mt-1.5 flex items-center gap-2 text-xs">
-              <span className="text-slate-500">ข้อมูลแยกอิสระต่อทีม</span>
-              <span className="text-slate-300">·</span>
+            {unavailableDays.length > 0 && (
+              <div className="mt-1.5 font-mono-tabular text-[11px] text-red-700">
+                ยังไม่พร้อมนัดหมาย {unavailableDays.length} วัน
+              </div>
+            )}
+          </div>
+
+          {/* Card 4: Clickable Team & Member Details */}
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-medium text-slate-500">พื้นที่ข้อมูลทีม & สมาชิก</div>
               <button
                 type="button"
                 onClick={() => setIsTeamModalOpen(true)}
-                className="font-medium text-blue-600 hover:underline"
+                className="text-[11px] font-medium text-blue-600 hover:underline whitespace-nowrap shrink-0"
               >
-                สลับหรือสร้างทีมใหม่
+                สลับ / สร้างทีม
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setIsMemberModalOpen(true)}
+              className="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50/70 p-2 text-left transition-colors hover:border-blue-300 hover:bg-blue-50/40"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex min-w-0 items-center gap-1.5 font-display text-sm font-semibold text-slate-900">
+                  <Users className="h-4 w-4 shrink-0 text-blue-600" />
+                  <span className="truncate">
+                    {state.teamName} ({totalMembers} คน)
+                  </span>
+                </span>
+                <span className="text-[11px] font-semibold text-blue-700 whitespace-nowrap shrink-0">
+                  ใส่รายละเอียด
+                </span>
+              </div>
+              <div className="mt-1.5 max-h-14 space-y-0.5 overflow-y-auto text-[11px] text-slate-600">
+                {state.members.map((m, idx) => {
+                  const palette = getMemberColor(m, idx);
+                  return (
+                    <div key={`kpi-member-${m.id}`} className="flex items-center gap-1.5 truncate">
+                      <span className={`h-2 w-2 shrink-0 rounded-full ${palette.dot}`} />
+                      <span className="truncate font-medium text-slate-800">
+                        {idx + 1}. {m.name}
+                      </span>
+                      {m.code && (
+                        <span className="font-mono-tabular shrink-0 text-slate-500">
+                          · รหัส {m.code}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </button>
           </div>
         </div>
 
@@ -674,6 +761,17 @@ export default function App() {
         onCreatedNewTeam={handleCreatedNewTeam}
         onDeleteSavedTeam={handleDeleteSavedTeam}
         onRequestClear={(scope) => openClearConfirm(scope)}
+      />
+
+      <MemberDetailsModal
+        isOpen={isMemberModalOpen}
+        teamName={state.teamName}
+        members={state.members}
+        onClose={() => setIsMemberModalOpen(false)}
+        onSaveMembers={(nextMembers) => {
+          updateMembers(nextMembers);
+          setBanner({ type: 'success', text: 'บันทึกรายละเอียดสมาชิกในทีมเรียบร้อยแล้ว' });
+        }}
       />
 
       <ClearDataModal

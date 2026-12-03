@@ -20,7 +20,9 @@ import {
   DAYS,
   formatApprovedSlotsThai,
   formatThaiDateShort,
+  getMemberColor,
   MAX_MEMBERS,
+  MEMBER_COLOR_PALETTE,
   MIN_MEMBERS,
   parseApprovedSlots,
   serializeApprovedSlots,
@@ -60,29 +62,6 @@ interface WeeklyAvailabilityGridProps {
   onUpdateMembers: (members: TeamMember[]) => void;
   onRequestClear: (scope: ClearScope, memberId?: MemberId) => void;
   defaultApproverName: string;
-}
-
-const COLOR_PALETTE = [
-  { id: 'blue', label: 'น้ำเงิน', dot: 'bg-blue-600', text: 'text-blue-700' },
-  { id: 'teal', label: 'เขียวน้ำทะเล', dot: 'bg-teal-600', text: 'text-teal-700' },
-  { id: 'indigo', label: 'คราม', dot: 'bg-indigo-600', text: 'text-indigo-700' },
-  { id: 'violet', label: 'ม่วง', dot: 'bg-violet-600', text: 'text-violet-700' },
-  { id: 'rose', label: 'แดงกุหลาบ', dot: 'bg-rose-600', text: 'text-rose-700' },
-  { id: 'sky', label: 'ฟ้า', dot: 'bg-sky-600', text: 'text-sky-700' },
-  { id: 'cyan', label: 'ฟ้าอมเขียว', dot: 'bg-cyan-700', text: 'text-cyan-800' },
-  { id: 'fuchsia', label: 'บานเย็น', dot: 'bg-fuchsia-600', text: 'text-fuchsia-700' },
-  { id: 'orange', label: 'ส้ม', dot: 'bg-orange-600', text: 'text-orange-700' },
-  { id: 'emerald', label: 'เขียวมรกต', dot: 'bg-emerald-700', text: 'text-emerald-800' },
-  { id: 'slate', label: 'เทาเข้ม', dot: 'bg-slate-700', text: 'text-slate-800' },
-  { id: 'pink', label: 'ชมพู', dot: 'bg-pink-600', text: 'text-pink-700' },
-];
-
-function getMemberColor(member: TeamMember | null | undefined, index: number) {
-  if (member?.color) {
-    const matched = COLOR_PALETTE.find((c) => c.id === member.color);
-    if (matched) return matched;
-  }
-  return COLOR_PALETTE[Math.max(0, index) % COLOR_PALETTE.length];
 }
 
 function formatTimeOnlyThai(iso: string | null): string {
@@ -227,10 +206,14 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
     e.preventDefault();
     const cleaned = draftMembers.map((m, idx) => {
       const name = m.name.trim() || `สมาชิกคนที่ ${idx + 1}`;
+      const code = m.code?.trim().slice(0, 30) || '';
       return {
-        ...m,
+        id: m.id,
         name,
+        role: m.role || 'ทีมงาน',
         shortLabel: name.slice(0, 14),
+        ...(m.color ? { color: m.color } : {}),
+        ...(code ? { code } : {}),
       };
     });
     onUpdateMembers(cleaned);
@@ -375,6 +358,7 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
               <button
                 key={member.id}
                 type="button"
+                title={`${member.name}${member.code ? ` (รหัส ${member.code})` : ''}`}
                 onClick={() => onChangeActor(member.id)}
                 className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   isActive
@@ -469,6 +453,21 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
                       className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
                       placeholder={`สมาชิกคนที่ ${index + 1}`}
                     />
+                    <input
+                      type="text"
+                      value={member.code ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDraftMembers((prev) =>
+                          prev.map((item) =>
+                            item.id === member.id ? { ...item, code: val } : item
+                          )
+                        );
+                      }}
+                      maxLength={30}
+                      className="w-24 shrink-0 rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono-tabular text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                      placeholder="รหัส"
+                    />
                     <button
                       type="button"
                       onClick={() => handleRemoveDraftMember(member.id)}
@@ -480,7 +479,7 @@ export const WeeklyAvailabilityGrid: React.FC<WeeklyAvailabilityGridProps> = ({
                     </button>
                   </div>
                   <div className="flex flex-wrap items-center gap-1 pl-5">
-                    {COLOR_PALETTE.map((c) => {
+                    {MEMBER_COLOR_PALETTE.map((c) => {
                       const selected = palette.id === c.id;
                       return (
                         <button

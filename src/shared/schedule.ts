@@ -39,6 +39,7 @@ export interface TeamMember {
   role: string;
   shortLabel: string;
   color?: string;
+  code?: string;
 }
 
 export interface DayApproval {
@@ -253,6 +254,9 @@ export function normalizeWorkspaceState(raw: WorkspaceState): WorkspaceState {
           ...(typeof m?.color === 'string' && /^[a-z0-9_-]{2,24}$/i.test(m.color)
             ? { color: m.color }
             : {}),
+          ...(typeof m?.code === 'string' && m.code.trim()
+            ? { code: m.code.trim().slice(0, 30) }
+            : {}),
         }))
       : createDefaultMembers(3);
 
@@ -438,4 +442,27 @@ export function sanitizeRoomId(value: unknown): string {
   if (typeof value !== 'string') return 'team-default';
   const cleaned = value.trim().replace(/[^a-zA-Z0-9_-]/g, '');
   return cleaned.length > 0 ? cleaned.slice(0, 60) : 'team-default';
+}
+
+export const MEMBER_COLOR_PALETTE = [
+  { id: 'blue', label: 'น้ำเงิน', dot: 'bg-blue-600', text: 'text-blue-700' },
+  { id: 'teal', label: 'เขียวน้ำทะเล', dot: 'bg-teal-600', text: 'text-teal-700' },
+  { id: 'indigo', label: 'คราม', dot: 'bg-indigo-600', text: 'text-indigo-700' },
+  { id: 'violet', label: 'ม่วง', dot: 'bg-violet-600', text: 'text-violet-700' },
+  { id: 'rose', label: 'แดงกุหลาบ', dot: 'bg-rose-600', text: 'text-rose-700' },
+  { id: 'sky', label: 'ฟ้า', dot: 'bg-sky-600', text: 'text-sky-700' },
+  { id: 'cyan', label: 'ฟ้าอมเขียว', dot: 'bg-cyan-700', text: 'text-cyan-800' },
+  { id: 'fuchsia', label: 'บานเย็น', dot: 'bg-fuchsia-600', text: 'text-fuchsia-700' },
+  { id: 'orange', label: 'ส้ม', dot: 'bg-orange-600', text: 'text-orange-700' },
+  { id: 'emerald', label: 'เขียวมรกต', dot: 'bg-emerald-700', text: 'text-emerald-800' },
+  { id: 'slate', label: 'เทาเข้ม', dot: 'bg-slate-700', text: 'text-slate-800' },
+  { id: 'pink', label: 'ชมพู', dot: 'bg-pink-600', text: 'text-pink-700' },
+] as const;
+
+export function getMemberColor(member: TeamMember | null | undefined, index: number) {
+  if (member?.color) {
+    const matched = MEMBER_COLOR_PALETTE.find((c) => c.id === member.color);
+    if (matched) return matched;
+  }
+  return MEMBER_COLOR_PALETTE[Math.max(0, index) % MEMBER_COLOR_PALETTE.length];
 }

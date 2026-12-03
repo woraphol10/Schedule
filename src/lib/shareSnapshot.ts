@@ -27,7 +27,12 @@ interface CompactSharePayload {
   r: string; // roomId
   n: string; // teamName
   w: string; // weekStart
-  m: Array<[string, string] | [string, string, string]>; // [id, name, color?]
+  m: Array<
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+  >; // [id, name, color?, code?, role?]
   a: Array<[DayKey, TimeSlotId, string]>; // only true slots
   p: Partial<
     Record<
@@ -105,7 +110,12 @@ export function encodeWorkspaceSnapshot(state: WorkspaceState): string {
     r: state.roomId,
     n: state.teamName,
     w: state.weekStart,
-    m: state.members.map((m) => (m.color ? [m.id, m.name, m.color] : [m.id, m.name])),
+    m: state.members.map((m) => {
+      if (m.code || (m.role && m.role !== 'ทีมงาน')) {
+        return [m.id, m.name, m.color || '', m.code || '', m.role || 'ทีมงาน'];
+      }
+      return m.color ? [m.id, m.name, m.color] : [m.id, m.name];
+    }),
     a: trueSlots,
     p: compactApprovals,
   };
@@ -139,18 +149,23 @@ export function decodeWorkspaceSnapshot(hashString: string): WorkspaceState | nu
     const rawMembers = Array.isArray(parsed.m) ? parsed.m.slice(0, MAX_MEMBERS) : [];
     const members: TeamMember[] =
       rawMembers.length >= MIN_MEMBERS
-        ? rawMembers.map(([id, name, color], idx) => {
+        ? rawMembers.map(([id, name, color, code, role], idx) => {
             const safeId = isValidMemberId(id) ? id : `m${idx + 1}`;
             const safeName =
               typeof name === 'string' && name.trim()
                 ? name.trim().slice(0, 40)
                 : `สมาชิกคนที่ ${idx + 1}`;
+            const safeRole =
+              typeof role === 'string' && role.trim() ? role.trim().slice(0, 40) : 'ทีมงาน';
             return {
               id: safeId,
               name: safeName,
-              role: 'ทีมงาน',
+              role: safeRole,
               shortLabel: safeName.slice(0, 14),
               ...(typeof color === 'string' && /^[a-z0-9_-]{2,24}$/i.test(color) ? { color } : {}),
+              ...(typeof code === 'string' && code.trim()
+                ? { code: code.trim().slice(0, 30) }
+                : {}),
             };
           })
         : createDefaultMembers(3);
