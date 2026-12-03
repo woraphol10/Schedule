@@ -1,0 +1,81 @@
+{
+  "entities": {
+    "TeamRoom": {
+      "title": "TeamRoom",
+      "description": "Shared team room profile containing team name and dynamic member list (1-12 members).",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique room identifier shared via URL."
+        },
+        "teamName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name of the team."
+        },
+        "members": {
+          "type": "array",
+          "description": "List of 1 to 12 team members."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        }
+      },
+      "required": ["roomId", "teamName", "members", "updatedAt"]
+    },
+    "TeamWeek": {
+      "title": "TeamWeek",
+      "description": "Weekly availability grid (08:00-17:00 Mon-Sun) and real-time daily approvals for a team room.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent team room identifier."
+        },
+        "weekStart": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Monday ISO date YYYY-MM-DD."
+        },
+        "availability": {
+          "type": "object",
+          "description": "Map of day keys (mon..sun) to hourly slot availability maps."
+        },
+        "approvals": {
+          "type": "object",
+          "description": "Map of day keys (mon..sun) to daily approval status objects."
+        },
+        "version": {
+          "type": "number",
+          "description": "Monotonically increasing revision counter."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        }
+      },
+      "required": ["roomId", "weekStart", "availability", "approvals", "version", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/teams/{roomId}": {
+      "schema": { "$ref": "#/entities/TeamRoom" },
+      "description": "Team room metadata and member roster."
+    },
+    "/teams/{roomId}/weeks/{weekStart}": {
+      "schema": { "$ref": "#/entities/TeamWeek" },
+      "description": "Weekly schedule matrix and approval statuses for a team room."
+    }
+  }
+}

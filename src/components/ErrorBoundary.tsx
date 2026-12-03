@@ -16,7 +16,24 @@ export class ErrorBoundary extends React.Component<
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    const displayMessage = error?.message || 'เกิดข้อผิดพลาดที่ไม่คาดคิดในการแสดงผล';
+    let displayMessage = error?.message || 'เกิดข้อผิดพลาดที่ไม่คาดคิดในการแสดงผล';
+    try {
+      const parsed = JSON.parse(displayMessage) as { error?: string };
+      if (parsed?.error) {
+        if (parsed.error.includes('Quota exceeded')) {
+          displayMessage = 'เกินโควตาการใช้งานฐานข้อมูลประจำวัน กรุณาลองใหม่ในวันถัดไป';
+        } else if (
+          parsed.error.includes('permission') ||
+          parsed.error.includes('PERMISSION_DENIED')
+        ) {
+          displayMessage = 'ไม่มีสิทธิ์เข้าถึงห้องทีมนี้ กรุณาตรวจสอบลิงก์ทีมอีกครั้ง';
+        } else {
+          displayMessage = parsed.error;
+        }
+      }
+    } catch {
+      // plain text error message
+    }
     return { hasError: true, message: displayMessage };
   }
 
@@ -29,7 +46,7 @@ export class ErrorBoundary extends React.Component<
               <AlertTriangle className="h-5 w-5" />
             </div>
             <h1 className="mt-4 font-display text-lg font-semibold text-slate-900">
-              เกิดข้อผิดพลาดในหน้าเว็บ
+              เกิดข้อผิดพลาดในการเชื่อมต่อข้อมูล
             </h1>
             <p className="mt-2 text-sm text-slate-600">{this.state.message}</p>
             <button

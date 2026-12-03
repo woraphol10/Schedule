@@ -4,11 +4,9 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  Copy,
   Eraser,
   Layers,
   Share2,
-  Trash2,
   Users,
 } from 'lucide-react';
 import { BestMatchSummary } from './components/BestMatchSummary.tsx';
@@ -19,11 +17,7 @@ import type { SavedTeamBookmark } from './components/TeamWorkspaceModal.tsx';
 import { WeeklyAvailabilityGrid } from './components/WeeklyAvailabilityGrid.tsx';
 import type { ActiveActor } from './components/WeeklyAvailabilityGrid.tsx';
 import { usePortableWorkspace } from './hooks/usePortableWorkspace.ts';
-import {
-  buildTeamRoomLink,
-  buildTeamSnapshotLink,
-  decodeWorkspaceSnapshot,
-} from './lib/shareSnapshot.ts';
+import { buildTeamRoomLink, decodeWorkspaceSnapshot } from './lib/shareSnapshot.ts';
 import {
   addDaysIso,
   APPROVAL_STATUS_META,
@@ -38,17 +32,29 @@ import type { ClearScope, MemberId, WorkspaceState } from './shared/schedule.ts'
 
 type ActiveTab = 'schedule' | 'matches';
 
-const DEFAULT_ROOM_ID = 'team-default';
 const DEFAULT_TEAM_NAME = 'ทีมหลักของฉัน';
+const PERSONAL_ROOM_KEY = 'teamsync_my_default_room_v3';
 const SAVED_TEAMS_KEY = 'teamsync_saved_teams_v3';
 
-function getInitialRoomId(): string {
+function getOrCreatePersonalRoomId(): string {
+  try {
+    const existing = window.localStorage.getItem(PERSONAL_ROOM_KEY);
+    if (existing) return sanitizeRoomId(existing);
+    const created = `team-${Math.random().toString(36).slice(2, 8)}${Date.now().toString(36).slice(-3)}`;
+    window.localStorage.setItem(PERSONAL_ROOM_KEY, created);
+    return created;
+  } catch {
+    return `team-${Math.random().toString(36).slice(2, 8)}`;
+  }
+}
+
+function getInitialRoomId(personalRoomId: string): string {
   const params = new URLSearchParams(window.location.search);
   const raw = params.get('team') ?? params.get('room');
   if (raw) return sanitizeRoomId(raw);
   const snap = decodeWorkspaceSnapshot(window.location.hash);
   if (snap?.roomId) return snap.roomId;
-  return DEFAULT_ROOM_ID;
+  return personalRoomId;
 }
 
 function getInitialWeekStart(): string {
@@ -60,7 +66,7 @@ function getInitialWeekStart(): string {
   return getMondayIso();
 }
 
-function loadSavedTeams(): SavedTeamBookmark[] {
+function loadSavedTeams(personalRoomId: string): SavedTeamBookmark[] {
   try {
     const raw = window.localStorage.getItem(SAVED_TEAMS_KEY);
     const parsed = raw ? (JSON.parse(raw) as SavedTeamBookmark[]) : [];
@@ -69,30 +75,34 @@ function loadSavedTeams(): SavedTeamBookmark[] {
           (item) => item && typeof item.roomId === 'string' && typeof item.teamName === 'string'
         )
       : [];
-    if (!list.some((t) => t.roomId === DEFAULT_ROOM_ID)) {
-      return [{ roomId: DEFAULT_ROOM_ID, teamName: DEFAULT_TEAM_NAME }, ...list];
+    if (!list.some((t) => t.roomId === personalRoomId)) {
+      return [{ roomId: personalRoomId, teamName: DEFAULT_TEAM_NAME }, ...list];
     }
     return list;
   } catch {
-    return [{ roomId: DEFAULT_ROOM_ID, teamName: DEFAULT_TEAM_NAME }];
+    return [{ roomId: personalRoomId, teamName: DEFAULT_TEAM_NAME }];
   }
 }
 
 export default function App() {
-  const [activeRoomId, setActiveRoomId] = useState<string>(getInitialRoomId);
+  const [personalRoomId] = useState<string>(getOrCreatePersonalRoomId);
+  const [activeRoomId, setActiveRoomId] = useState<string>(() => getInitialRoomId(personalRoomId));
   const [weekStart, setWeekStart] = useState<string>(getInitialWeekStart);
   const [activeTab, setActiveTab] = useState<ActiveTab>('schedule');
   const [activeActor, setActiveActor] = useState<ActiveActor>('m1');
 
-  const [savedTeams, setSavedTeams] = useState<SavedTeamBookmark[]>(loadSavedTeams);
+  const [savedTeams, setSavedTeams] = useState<SavedTeamBookmark[]>(() =>
+    loadSavedTeams(personalRoomId)
+  );
   const [isTeamModalOpen, setIsTeamModalOpen] = useState(false);
   const [clearRequest, setClearRequest] = useState<ClearConfirmRequest | null>(null);
-  const [copiedMode, setCopiedMode] = useState<'snapshot' | 'room' | null>(null);
+  const [copiedRoomLink, setCopiedRoomLink] = useState(false);
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const {
     state,
     syncMode,
+    syncError,
     importedSnapshotNotice,
     dismissSnapshotNotice,
     toggleAvailability,
@@ -102,18 +112,27 @@ export default function App() {
     renameTeam,
     clearWorkspace,
     createNewTeam,
-  } = usePortableWorkspace(activeRoomId, weekStart, activeActor);
+  } = usePortableWorkspace(
+    activeRoomId,
+    weekStart,
+    activeActor,
+    activeRoomId === personalRoomId ? DEFAULT_TEAM_NAME : undefined
+  );
 
-  // Persist current team bookmark & friendly default name for main team
+  // Ensure URL always reflects current ?team=...&week=... so copying address bar shares the live room
   useEffect(() => {
-    if (
-      state.roomId === DEFAULT_ROOM_ID &&
-      state.teamName === `ทีม ${DEFAULT_ROOM_ID}`
-    ) {
-      renameTeam(DEFAULT_TEAM_NAME);
-      return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('team') !== activeRoomId || params.get('week') !== weekStart) {
+      const url = new URL(window.location.href);
+      url.searchParams.set('team', activeRoomId);
+      url.searchParams.delete('room');
+      url.searchParams.set('week', weekStart);
+      window.history.replaceState({}, '', url.toString());
     }
+  }, [activeRoomId, weekStart]);
 
+  // Persist current team bookmark in localStorage
+  useEffect(() => {
     setSavedTeams((prev) => {
       const idx = prev.findIndex((t) => t.roomId === state.roomId);
       let next: SavedTeamBookmark[];
@@ -132,7 +151,7 @@ export default function App() {
       }
       return next;
     });
-  }, [state.roomId, state.teamName, renameTeam]);
+  }, [state.roomId, state.teamName]);
 
   // Keep activeActor valid when members change
   useEffect(() => {
@@ -187,7 +206,7 @@ export default function App() {
     }
     setBanner({
       type: 'success',
-      text: `สลับไปยังห้องทีม "${nextTeamName || safeId}" แล้ว (ข้อมูลแยกอิสระ)`,
+      text: `สลับไปยังห้องทีม "${nextTeamName || safeId}" แล้ว (ข้อมูลซิงค์แยกอิสระ)`,
     });
   };
 
@@ -224,21 +243,15 @@ export default function App() {
     syncUrlParams(activeRoomId, next);
   };
 
-  const handleCopyShareLink = async (mode: 'snapshot' | 'room') => {
-    const shareUrl =
-      mode === 'snapshot'
-        ? buildTeamSnapshotLink(state)
-        : buildTeamRoomLink(activeRoomId, weekStart);
+  const handleCopyRealtimeLink = async () => {
+    const shareUrl = buildTeamRoomLink(activeRoomId, weekStart);
     try {
       await navigator.clipboard.writeText(shareUrl);
-      setCopiedMode(mode);
-      window.setTimeout(() => setCopiedMode(null), 1800);
+      setCopiedRoomLink(true);
+      window.setTimeout(() => setCopiedRoomLink(false), 1800);
       setBanner({
         type: 'success',
-        text:
-          mode === 'snapshot'
-            ? `คัดลอกลิงก์พร้อมข้อมูลล่าสุดของ "${state.teamName}" แล้ว ส่งให้เพื่อนเปิดดูและใช้งานต่อได้ทันที`
-            : `คัดลอกลิงก์ห้อง "${state.teamName}" แล้ว ส่งให้ทีมอื่นเปิดใช้งานแยกอิสระได้ทันที`,
+        text: `คัดลอกลิงก์ของ "${state.teamName}" แล้ว สมาชิกทุกคนที่เปิดลิงก์นี้จะเห็นและแก้ไขข้อมูลอัปเดตตรงกันแบบเรียลไทม์`,
       });
     } catch {
       setBanner({
@@ -287,7 +300,7 @@ export default function App() {
       scope: 'all',
       title: `ยืนยันการล้างข้อมูลทั้งหมดของ "${state.teamName}"`,
       description:
-        'ข้อมูลเวลาว่างและสถานะการอนุมัติทั้งหมดของสัปดาห์นี้จะถูกล้างออกจากเว็บ (ทีมอื่นจะไม่ได้รับผลกระทบ)',
+        'ข้อมูลเวลาว่างและสถานะการอนุมัติทั้งหมดของสัปดาห์นี้จะถูกล้างออก (ทีมอื่นจะไม่ได้รับผลกระทบ)',
       confirmLabel: 'ล้างข้อมูลทั้งหมด',
     });
   };
@@ -308,11 +321,11 @@ export default function App() {
   };
 
   const syncLabel =
-    syncMode === 'server-connected'
-      ? 'ซิงค์เรียลไทม์ผ่านเซิร์ฟเวอร์'
-      : syncMode === 'server-connecting'
-        ? 'บันทึกข้อมูลในเว็บ · กำลังเชื่อมต่อเซิร์ฟเวอร์'
-        : 'บันทึกข้อมูลในเว็บอัตโนมัติ (อยู่ถาวรจนกว่าจะกดล้าง)';
+    syncMode === 'cloud-synced'
+      ? 'ซิงค์เรียลไทม์อัตโนมัติ (คลาวด์ + บันทึกในเว็บ)'
+      : syncMode === 'connecting'
+        ? 'กำลังเชื่อมต่อซิงค์เรียลไทม์...'
+        : 'ออฟไลน์ — บันทึกในเว็บชั่วคราว';
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -407,7 +420,11 @@ export default function App() {
               <span aria-hidden="true">·</span>
               <span
                 className={`font-medium ${
-                  syncMode === 'server-connected' ? 'text-emerald-700' : 'text-blue-700'
+                  syncMode === 'cloud-synced'
+                    ? 'text-emerald-700'
+                    : syncMode === 'connecting'
+                      ? 'text-amber-700'
+                      : 'text-slate-600'
                 }`}
               >
                 {syncLabel}
@@ -446,30 +463,15 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => void handleCopyShareLink('snapshot')}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 whitespace-nowrap shrink-0"
+              onClick={() => void handleCopyRealtimeLink()}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 whitespace-nowrap shrink-0"
             >
-              {copiedMode === 'snapshot' ? (
+              {copiedRoomLink ? (
                 <Check className="h-3.5 w-3.5" />
               ) : (
                 <Share2 className="h-3.5 w-3.5" />
               )}
-              <span>
-                {copiedMode === 'snapshot' ? 'คัดลอกแล้ว' : 'คัดลอกลิงก์พร้อมข้อมูล'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleCopyShareLink('room')}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              {copiedMode === 'room' ? (
-                <Check className="h-3.5 w-3.5 text-emerald-600" />
-              ) : (
-                <Copy className="h-3.5 w-3.5 text-slate-400" />
-              )}
-              <span>{copiedMode === 'room' ? 'คัดลอกแล้ว' : 'คัดลอกลิงก์ห้อง'}</span>
+              <span>{copiedRoomLink ? 'คัดลอกลิงก์แล้ว' : 'คัดลอกลิงก์ทีมนี้ (เรียลไทม์)'}</span>
             </button>
 
             <button
@@ -489,23 +491,21 @@ export default function App() {
               <Eraser className="h-3.5 w-3.5" />
               <span>ล้างสถานะอนุมัติ</span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => openClearConfirm('all')}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100 whitespace-nowrap shrink-0"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>ล้างข้อมูลทั้งหมด</span>
-            </button>
           </div>
         </div>
+
+        {/* Sync Error Alert (if offline/connection blocked) */}
+        {syncError && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            {syncError}
+          </div>
+        )}
 
         {/* Snapshot Import Notice */}
         {importedSnapshotNotice && (
           <div className="flex items-center justify-between gap-4 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900">
             <span>
-              โหลดข้อมูลตารางเวลาจากลิงก์ที่แชร์เรียบร้อยแล้ว และบันทึกไว้ในเบราว์เซอร์นี้แล้ว (ข้อมูลจะยังคงอยู่จนกว่าจะกดล้าง)
+              โหลดข้อมูลตารางเวลาจากลิงก์เรียบร้อยแล้ว และซิงค์เข้าห้องทีมนี้ให้อัตโนมัติ
             </span>
             <button
               type="button"
@@ -549,7 +549,7 @@ export default function App() {
                 ? topDay.fullMatchSlots.length > 0
                   ? `ว่างตรงกัน ${totalMembers}/${totalMembers} จำนวน ${topDay.fullMatchSlots.length} ชั่วโมง`
                   : `ว่างสูงสุด ${topDay.bestSlotCount}/${totalMembers} คน`
-                : 'ข้อมูลจะถูกบันทึกไว้ในเว็บจนกว่าจะกดล้าง'}
+                : 'ข้อมูลถูกบันทึกและซิงค์อัตโนมัติจนกว่าจะกดล้าง'}
             </div>
           </div>
 
@@ -642,6 +642,7 @@ export default function App() {
         }}
         onCreateTeam={handleCreateTeamWithState}
         onCreatedNewTeam={handleCreatedNewTeam}
+        onRequestClear={(scope) => openClearConfirm(scope)}
       />
 
       <ClearDataModal

@@ -1,4 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  doc,
+  getDoc,
+  increment,
+  onSnapshot,
+  serverTimestamp,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import type { Timestamp } from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import { decodeWorkspaceSnapshot } from '../lib/shareSnapshot.ts';
 import {
   createDefaultApprovals,
@@ -19,17 +30,32 @@ import type {
   DayApproval,
   DayKey,
   MemberId,
-  PresenceClient,
   TeamMember,
   TimeSlotId,
   WorkspaceState,
 } from '../shared/schedule.ts';
 
-export type SyncMode = 'local' | 'server-connecting' | 'server-connected';
+export type SyncMode = 'connecting' | 'cloud-synced' | 'offline';
 
 interface StoredTeamProfile {
   teamName: string;
   members: TeamMember[];
+}
+
+interface FirestoreTeamDoc {
+  roomId: string;
+  teamName: string;
+  members: TeamMember[];
+  updatedAt?: Timestamp | string | null;
+}
+
+interface FirestoreWeekDoc {
+  roomId: string;
+  weekStart: string;
+  availability: WorkspaceState['availability'];
+  approvals: WorkspaceState['approvals'];
+  version?: number;
+  updatedAt?: Timestamp | string | null;
 }
 
 function weekStorageKey(roomId: string, weekStart: string): string {
@@ -91,19 +117,17 @@ function loadLocalWorkspace(roomId: string, weekStart: string): WorkspaceState {
       if (profile) {
         normalized.teamName = profile.teamName;
         normalized.members = profile.members;
-        normalized.availability = (() => {
-          const next = createEmptyAvailability(profile.members);
-          for (const day of DAYS) {
-            for (const slot of TIME_SLOTS) {
-              for (const m of profile.members) {
-                next[day.key][slot.id][m.id] = Boolean(
-                  normalized.availability[day.key]?.[slot.id]?.[m.id]
-                );
-              }
+        const nextAvail = createEmptyAvailability(profile.members);
+        for (const day of DAYS) {
+          for (const slot of TIME_SLOTS) {
+            for (const m of profile.members) {
+              nextAvail[day.key][slot.id][m.id] = Boolean(
+                normalized.availability[day.key]?.[slot.id]?.[m.id]
+              );
             }
           }
-          return next;
-        })();
+        }
+        normalized.availability = nextAvail;
       }
       return normalized;
     }
@@ -125,14 +149,25 @@ function generateTeamId(name: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 18);
-  const rand = Math.random().toString(36).slice(2, 7);
-  return asciiSlug ? `${asciiSlug}-${rand}` : `team-${rand}`;
+  const rand = Math.random().toString(36).slice(2, 8);
+  const candidate = asciiSlug ? `${asciiSlug}-${rand}` : `team-${rand}`;
+  return candidate.length >= 6 ? candidate : `team-${rand}`;
+}
+
+function timestampToIso(ts: Timestamp | string | null | undefined): string {
+  if (!ts) return new Date().toISOString();
+  if (typeof ts === 'string') return ts;
+  if (typeof (ts as Timestamp).toDate === 'function') {
+    return (ts as Timestamp).toDate().toISOString();
+  }
+  return new Date().toISOString();
 }
 
 export function usePortableWorkspace(
   roomId: string,
   weekStart: string,
-  activeActor: string
+  _activeActor: string,
+  preferredDefaultName?: string
 ) {
   const safeRoomId = sanitizeRoomId(roomId);
   const safeWeek = weekStart || getMondayIso();
@@ -143,27 +178,27 @@ export function usePortableWorkspace(
       saveLocalWorkspace(snapshot);
       return snapshot;
     }
-    return loadLocalWorkspace(safeRoomId, safeWeek);
+    const local = loadLocalWorkspace(safeRoomId, safeWeek);
+    if (preferredDefaultName && local.teamName === `ทีม ${safeRoomId}`) {
+      local.teamName = preferredDefaultName;
+    }
+    return local;
   });
 
-  const [syncMode, setSyncMode] = useState<SyncMode>('local');
-  const [presenceClients, setPresenceClients] = useState<PresenceClient[]>([]);
-  const [importedSnapshotNotice, setImportedSnapshotNotice] = useState<boolean>(false);
-
-  const wsRef = useRef<WebSocket | null>(null);
-  const bcRef = useRef<BroadcastChannel | null>(null);
-  const clientIdRef = useRef<string>(
-    `client-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  const [syncMode, setSyncMode] = useState<SyncMode>(
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connecting'
   );
-  const activeActorRef = useRef(activeActor);
-  activeActorRef.current = activeActor;
+  const [importedSnapshotNotice, setImportedSnapshotNotice] = useState<boolean>(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
-  const sendWs = useCallback((payload: unknown) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(payload));
-    }
-  }, []);
+  const stateRef = useRef<WorkspaceState>(state);
+  stateRef.current = state;
+
+  const teamPartRef = useRef<{ teamName: string; members: TeamMember[] } | null>(null);
+  const weekPartRef = useRef<FirestoreWeekDoc | null>(null);
+  const bcRef = useRef<BroadcastChannel | null>(null);
+  const ensuringInitRef = useRef<string | null>(null);
+  const importedSnapshotRef = useRef<WorkspaceState | null>(null);
 
   const broadcastTabSync = useCallback((nextState: WorkspaceState) => {
     try {
@@ -173,25 +208,35 @@ export function usePortableWorkspace(
     }
   }, []);
 
-  // Handle URL hash snapshot (#s=...) & initial local load on room/week change
+  // Handle URL hash snapshot (#s=...) & initial local cache on room/week change
   useEffect(() => {
     const snapshot = decodeWorkspaceSnapshot(window.location.hash);
     if (snapshot && snapshot.roomId === safeRoomId && snapshot.weekStart === safeWeek) {
+      importedSnapshotRef.current = snapshot;
       setState(snapshot);
       saveLocalWorkspace(snapshot);
       setImportedSnapshotNotice(true);
-      // Clean hash after importing so subsequent local edits aren't overwritten on refresh
       const cleanUrl = `${window.location.pathname}?team=${encodeURIComponent(safeRoomId)}&week=${encodeURIComponent(safeWeek)}`;
       window.history.replaceState({}, '', cleanUrl);
     } else {
+      importedSnapshotRef.current = null;
       const local = loadLocalWorkspace(safeRoomId, safeWeek);
+      if (preferredDefaultName && local.teamName === `ทีม ${safeRoomId}`) {
+        local.teamName = preferredDefaultName;
+      }
+      stateRef.current = local;
       setState(local);
       saveLocalWorkspace(local);
       setImportedSnapshotNotice(false);
     }
-  }, [safeRoomId, safeWeek]);
+    teamPartRef.current = null;
+    weekPartRef.current = null;
+    ensuringInitRef.current = null;
+    setSyncMode(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connecting');
+    setSyncError(null);
+  }, [safeRoomId, safeWeek, preferredDefaultName]);
 
-  // Same-browser cross-tab real-time sync via BroadcastChannel
+  // Same-browser cross-tab sync via BroadcastChannel
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
     const channel = new BroadcastChannel(`teamsync_bc_v3::${safeRoomId}::${safeWeek}`);
@@ -210,158 +255,217 @@ export function usePortableWorkspace(
     };
   }, [safeRoomId, safeWeek]);
 
-  // Progressive enhancement: connect to Node WebSocket server ONLY if /api/health returns JSON mode: realtime-server
+  // Track browser online/offline status
   useEffect(() => {
-    let cancelled = false;
-    let reconnectTimer: number | null = null;
-
-    const tryAttachServer = async () => {
-      try {
-        const res = await fetch('/api/health');
-        const contentType = res.headers.get('content-type') || '';
-        if (!res.ok || !contentType.includes('application/json')) {
-          if (!cancelled) setSyncMode('local');
-          return;
-        }
-        const health = (await res.json()) as { ok?: boolean; mode?: string };
-        if (!health?.ok || health?.mode !== 'realtime-server') {
-          if (!cancelled) setSyncMode('local');
-          return;
-        }
-      } catch {
-        if (!cancelled) setSyncMode('local');
-        return;
-      }
-
-      if (cancelled) return;
-      setSyncMode('server-connecting');
-
-      const connectWs = () => {
-        if (cancelled) return;
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
-        wsRef.current = ws;
-
-        ws.onopen = () => {
-          if (cancelled) {
-            ws.close();
-            return;
-          }
-          setSyncMode('server-connected');
-          ws.send(
-            JSON.stringify({
-              type: 'join',
-              roomId: safeRoomId,
-              weekStart: safeWeek,
-              clientId: clientIdRef.current,
-              displayName: 'สมาชิกทีม',
-              activeActor: activeActorRef.current,
-            })
-          );
-        };
-
-        ws.onmessage = (event) => {
-          if (cancelled) return;
-          let msg: Record<string, unknown>;
-          try {
-            msg = JSON.parse(String(event.data)) as Record<string, unknown>;
-          } catch {
-            return;
-          }
-
-          if (msg.type === 'state:sync' && msg.state) {
-            const incomingState = normalizeWorkspaceState(msg.state as WorkspaceState);
-            setState((prev) => {
-              // If local cache already has data and server is completely fresh empty v1, push local snapshot once?
-              // Server wins when version > 1 or server has updates
-              if (incomingState.version >= prev.version || incomingState.updatedAt >= prev.updatedAt) {
-                saveLocalWorkspace(incomingState);
-                return incomingState;
-              }
-              return prev;
-            });
-            return;
-          }
-
-          if (msg.type === 'presence:sync' && Array.isArray(msg.clients)) {
-            setPresenceClients(msg.clients as PresenceClient[]);
-            return;
-          }
-
-          if (msg.type === 'availability:updated') {
-            const day = msg.day as DayKey;
-            const slot = msg.slot as TimeSlotId;
-            const memberId = msg.memberId as MemberId;
-            const available = Boolean(msg.available);
-            setState((prev) => {
-              const next: WorkspaceState = {
-                ...prev,
-                availability: {
-                  ...prev.availability,
-                  [day]: {
-                    ...prev.availability[day],
-                    [slot]: {
-                      ...prev.availability[day][slot],
-                      [memberId]: available,
-                    },
-                  },
-                },
-                updatedAt: String(msg.updatedAt ?? new Date().toISOString()),
-                version: Number(msg.version ?? prev.version + 1),
-              };
-              saveLocalWorkspace(next);
-              return next;
-            });
-            return;
-          }
-
-          if (msg.type === 'approval:updated' && msg.approval) {
-            const day = msg.day as DayKey;
-            const approval = msg.approval as DayApproval;
-            setState((prev) => {
-              const next: WorkspaceState = {
-                ...prev,
-                approvals: {
-                  ...prev.approvals,
-                  [day]: approval,
-                },
-                updatedAt: String(msg.updatedAt ?? new Date().toISOString()),
-                version: Number(msg.version ?? prev.version + 1),
-              };
-              saveLocalWorkspace(next);
-              return next;
-            });
-          }
-        };
-
-        ws.onclose = () => {
-          if (cancelled) return;
-          setSyncMode('server-connecting');
-          reconnectTimer = window.setTimeout(connectWs, 2000);
-        };
-
-        ws.onerror = () => {
-          ws.close();
-        };
-      };
-
-      connectWs();
+    const onOffline = () => setSyncMode('offline');
+    const onOnline = () => setSyncMode('connecting');
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
     };
+  }, []);
 
-    void tryAttachServer();
+  // Merge latest team + week documents from Firestore into React state
+  const applyMergedFirestoreState = useCallback(() => {
+    const base = stateRef.current;
+    const teamPart = teamPartRef.current;
+    const weekPart = weekPartRef.current;
+
+    const merged = normalizeWorkspaceState({
+      roomId: safeRoomId,
+      weekStart: safeWeek,
+      teamName: teamPart?.teamName ?? base.teamName,
+      members: teamPart?.members ?? base.members,
+      availability: weekPart?.availability ?? base.availability,
+      approvals: weekPart?.approvals ?? base.approvals,
+      updatedAt: weekPart?.updatedAt
+        ? timestampToIso(weekPart.updatedAt)
+        : teamPart
+          ? base.updatedAt
+          : base.updatedAt,
+      version: typeof weekPart?.version === 'number' ? weekPart.version : base.version,
+    });
+
+    setState(merged);
+    saveLocalWorkspace(merged);
+  }, [safeRoomId, safeWeek]);
+
+  // Ensure team & week documents exist in Firestore when opening a fresh room/week
+  const ensureFirestoreDocs = useCallback(
+    async (seedState: WorkspaceState) => {
+      const initKey = `${safeRoomId}::${safeWeek}`;
+      if (ensuringInitRef.current === initKey) return;
+      ensuringInitRef.current = initKey;
+
+      const teamRef = doc(db, 'teams', safeRoomId);
+      const weekRef = doc(db, 'teams', safeRoomId, 'weeks', safeWeek);
+
+      try {
+        const [teamSnap, weekSnap] = await Promise.all([getDoc(teamRef), getDoc(weekRef)]);
+        if (teamSnap.exists() && weekSnap.exists()) return;
+
+        const batch = writeBatch(db);
+        if (!teamSnap.exists()) {
+          batch.set(teamRef, {
+            roomId: safeRoomId,
+            teamName: seedState.teamName.slice(0, 60) || `ทีม ${safeRoomId}`,
+            members: seedState.members.slice(0, MAX_MEMBERS),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        if (!weekSnap.exists()) {
+          batch.set(weekRef, {
+            roomId: safeRoomId,
+            weekStart: safeWeek,
+            availability: seedState.availability,
+            approvals: seedState.approvals,
+            version: Math.max(1, seedState.version || 1),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      } catch (err) {
+        ensuringInitRef.current = null;
+        if (err instanceof Error && err.message.includes('Missing or insufficient permissions')) {
+          handleFirestoreError(err, OperationType.WRITE, `teams/${safeRoomId}/weeks/${safeWeek}`);
+        }
+      }
+    },
+    [safeRoomId, safeWeek]
+  );
+
+  // Real-time Firestore onSnapshot listeners for team profile & weekly schedule
+  useEffect(() => {
+    const teamPath = `teams/${safeRoomId}`;
+    const weekPath = `teams/${safeRoomId}/weeks/${safeWeek}`;
+    const teamRef = doc(db, 'teams', safeRoomId);
+    const weekRef = doc(db, 'teams', safeRoomId, 'weeks', safeWeek);
+
+    let teamLoaded = false;
+    let weekLoaded = false;
+
+    const unsubTeam = onSnapshot(
+      teamRef,
+      { includeMetadataChanges: true },
+      (snap) => {
+        teamLoaded = true;
+        if (snap.exists()) {
+          const data = snap.data() as FirestoreTeamDoc;
+          teamPartRef.current = {
+            teamName: data.teamName,
+            members: data.members,
+          };
+          applyMergedFirestoreState();
+        } else if (weekLoaded) {
+          void ensureFirestoreDocs(importedSnapshotRef.current ?? stateRef.current);
+        }
+
+        if (!snap.metadata.fromCache) {
+          setSyncMode('cloud-synced');
+          setSyncError(null);
+        } else if (navigator.onLine) {
+          setSyncMode((prev) => (prev === 'cloud-synced' ? prev : 'connecting'));
+        }
+      },
+      (err) => {
+        setSyncMode('offline');
+        setSyncError('ไม่สามารถซิงค์ข้อมูลห้องทีมนี้ได้ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ต');
+        try {
+          handleFirestoreError(err, OperationType.GET, teamPath);
+        } catch {
+          // captured in syncError banner without crashing UI
+        }
+      }
+    );
+
+    const unsubWeek = onSnapshot(
+      weekRef,
+      { includeMetadataChanges: true },
+      (snap) => {
+        weekLoaded = true;
+        if (snap.exists()) {
+          const data = snap.data() as FirestoreWeekDoc;
+          weekPartRef.current = data;
+          applyMergedFirestoreState();
+        } else if (teamLoaded) {
+          void ensureFirestoreDocs(importedSnapshotRef.current ?? stateRef.current);
+        }
+
+        if (!snap.metadata.fromCache) {
+          setSyncMode('cloud-synced');
+          setSyncError(null);
+        } else if (navigator.onLine) {
+          setSyncMode((prev) => (prev === 'cloud-synced' ? prev : 'connecting'));
+        }
+      },
+      (err) => {
+        setSyncMode('offline');
+        setSyncError('ไม่สามารถซิงค์ตารางเวลาสัปดาห์นี้ได้ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ต');
+        try {
+          handleFirestoreError(err, OperationType.GET, weekPath);
+        } catch {
+          // captured in syncError banner without crashing UI
+        }
+      }
+    );
 
     return () => {
-      cancelled = true;
-      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
-      }
+      unsubTeam();
+      unsubWeek();
     };
-  }, [safeRoomId, safeWeek]);
+  }, [safeRoomId, safeWeek, applyMergedFirestoreState, ensureFirestoreDocs]);
+
+  const persistWeekUpdate = useCallback(
+    async (dotFields: Record<string, unknown>, fallbackState: WorkspaceState) => {
+      const teamRef = doc(db, 'teams', safeRoomId);
+      const weekRef = doc(db, 'teams', safeRoomId, 'weeks', safeWeek);
+      try {
+        await updateDoc(weekRef, {
+          ...dotFields,
+          version: increment(1),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        const code = (err as { code?: string })?.code;
+        if (code === 'not-found') {
+          try {
+            const batch = writeBatch(db);
+            const teamSnap = await getDoc(teamRef);
+            if (!teamSnap.exists()) {
+              batch.set(teamRef, {
+                roomId: safeRoomId,
+                teamName: fallbackState.teamName.slice(0, 60) || `ทีม ${safeRoomId}`,
+                members: fallbackState.members.slice(0, MAX_MEMBERS),
+                updatedAt: serverTimestamp(),
+              });
+            }
+            batch.set(weekRef, {
+              roomId: safeRoomId,
+              weekStart: safeWeek,
+              availability: fallbackState.availability,
+              approvals: fallbackState.approvals,
+              version: Math.max(1, fallbackState.version || 1),
+              updatedAt: serverTimestamp(),
+            });
+            await batch.commit();
+            return;
+          } catch (batchErr) {
+            handleFirestoreError(batchErr, OperationType.WRITE, `teams/${safeRoomId}/weeks/${safeWeek}`);
+          }
+        }
+        if (err instanceof Error && err.message.includes('Missing or insufficient permissions')) {
+          handleFirestoreError(err, OperationType.UPDATE, `teams/${safeRoomId}/weeks/${safeWeek}`);
+        }
+      }
+    },
+    [safeRoomId, safeWeek]
+  );
 
   const toggleAvailability = useCallback(
     (day: DayKey, slot: TimeSlotId, memberId: MemberId, available: boolean) => {
+      let nextSnapshot: WorkspaceState = stateRef.current;
       setState((prev) => {
         const next: WorkspaceState = {
           ...prev,
@@ -378,26 +482,23 @@ export function usePortableWorkspace(
           updatedAt: new Date().toISOString(),
           version: prev.version + 1,
         };
+        nextSnapshot = next;
         saveLocalWorkspace(next);
         broadcastTabSync(next);
         return next;
       });
 
-      sendWs({
-        type: 'availability:toggle',
-        roomId: safeRoomId,
-        weekStart: safeWeek,
-        day,
-        slot,
-        memberId,
-        available,
-      });
+      void persistWeekUpdate(
+        { [`availability.${day}.${slot}.${memberId}`]: available },
+        nextSnapshot
+      );
     },
-    [safeRoomId, safeWeek, broadcastTabSync, sendWs]
+    [broadcastTabSync, persistWeekUpdate]
   );
 
   const bulkSetAvailability = useCallback(
     (memberId: MemberId, updates: Array<{ day: DayKey; slot: TimeSlotId; available: boolean }>) => {
+      let nextSnapshot: WorkspaceState = stateRef.current;
       setState((prev) => {
         const nextAvailability = { ...prev.availability };
         for (const item of updates) {
@@ -415,20 +516,19 @@ export function usePortableWorkspace(
           updatedAt: new Date().toISOString(),
           version: prev.version + 1,
         };
+        nextSnapshot = next;
         saveLocalWorkspace(next);
         broadcastTabSync(next);
         return next;
       });
 
-      sendWs({
-        type: 'availability:bulk',
-        roomId: safeRoomId,
-        weekStart: safeWeek,
-        memberId,
-        updates,
-      });
+      const dotFields: Record<string, unknown> = {};
+      for (const item of updates) {
+        dotFields[`availability.${item.day}.${item.slot}.${memberId}`] = item.available;
+      }
+      void persistWeekUpdate(dotFields, nextSnapshot);
     },
-    [safeRoomId, safeWeek, broadcastTabSync, sendWs]
+    [broadcastTabSync, persistWeekUpdate]
   );
 
   const updateApproval = useCallback(
@@ -447,6 +547,7 @@ export function usePortableWorkspace(
         updatedAt: new Date().toISOString(),
       };
 
+      let nextSnapshot: WorkspaceState = stateRef.current;
       setState((prev) => {
         const next: WorkspaceState = {
           ...prev,
@@ -457,27 +558,20 @@ export function usePortableWorkspace(
           updatedAt: nextApproval.updatedAt!,
           version: prev.version + 1,
         };
+        nextSnapshot = next;
         saveLocalWorkspace(next);
         broadcastTabSync(next);
         return next;
       });
 
-      sendWs({
-        type: 'approval:update',
-        roomId: safeRoomId,
-        weekStart: safeWeek,
-        day,
-        status,
-        approvedSlot,
-        approverName,
-        note,
-      });
+      void persistWeekUpdate({ [`approvals.${day}`]: nextApproval }, nextSnapshot);
     },
-    [safeRoomId, safeWeek, broadcastTabSync, sendWs]
+    [broadcastTabSync, persistWeekUpdate]
   );
 
   const updateMembers = useCallback(
     (members: TeamMember[]) => {
+      let nextSnapshot: WorkspaceState = stateRef.current;
       setState((prev) => {
         const nextAvailability = createEmptyAvailability(members);
         for (const day of DAYS) {
@@ -496,24 +590,63 @@ export function usePortableWorkspace(
           updatedAt: new Date().toISOString(),
           version: prev.version + 1,
         };
+        nextSnapshot = next;
         saveLocalWorkspace(next);
         broadcastTabSync(next);
         return next;
       });
 
-      sendWs({
-        type: 'members:update',
-        roomId: safeRoomId,
-        weekStart: safeWeek,
-        members,
-      });
+      void (async () => {
+        const teamRef = doc(db, 'teams', safeRoomId);
+        const weekRef = doc(db, 'teams', safeRoomId, 'weeks', safeWeek);
+        try {
+          const teamSnap = await getDoc(teamRef);
+          const batch = writeBatch(db);
+          if (!teamSnap.exists()) {
+            batch.set(teamRef, {
+              roomId: safeRoomId,
+              teamName: nextSnapshot.teamName,
+              members,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.update(teamRef, {
+              members,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          const weekSnap = await getDoc(weekRef);
+          if (!weekSnap.exists()) {
+            batch.set(weekRef, {
+              roomId: safeRoomId,
+              weekStart: safeWeek,
+              availability: nextSnapshot.availability,
+              approvals: nextSnapshot.approvals,
+              version: Math.max(1, nextSnapshot.version),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.update(weekRef, {
+              availability: nextSnapshot.availability,
+              version: increment(1),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        } catch (err) {
+          if (err instanceof Error && err.message.includes('Missing or insufficient permissions')) {
+            handleFirestoreError(err, OperationType.WRITE, `teams/${safeRoomId}`);
+          }
+        }
+      })();
     },
-    [safeRoomId, safeWeek, broadcastTabSync, sendWs]
+    [safeRoomId, safeWeek, broadcastTabSync]
   );
 
   const renameTeam = useCallback(
     (teamName: string) => {
-      const cleanName = (teamName.trim() || state.teamName).slice(0, 60);
+      const cleanName = (teamName.trim() || stateRef.current.teamName).slice(0, 60);
+      let nextSnapshot: WorkspaceState = stateRef.current;
       setState((prev) => {
         const next: WorkspaceState = {
           ...prev,
@@ -521,23 +654,33 @@ export function usePortableWorkspace(
           updatedAt: new Date().toISOString(),
           version: prev.version + 1,
         };
+        nextSnapshot = next;
         saveLocalWorkspace(next);
         broadcastTabSync(next);
         return next;
       });
 
-      sendWs({
-        type: 'team:rename',
-        roomId: safeRoomId,
-        weekStart: safeWeek,
-        teamName: cleanName,
-      });
+      void (async () => {
+        const teamRef = doc(db, 'teams', safeRoomId);
+        try {
+          await updateDoc(teamRef, {
+            teamName: cleanName,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          const code = (err as { code?: string })?.code;
+          if (code === 'not-found') {
+            await ensureFirestoreDocs(nextSnapshot);
+          }
+        }
+      })();
     },
-    [safeRoomId, safeWeek, state.teamName, broadcastTabSync, sendWs]
+    [safeRoomId, broadcastTabSync, ensureFirestoreDocs]
   );
 
   const clearWorkspace = useCallback(
     (scope: ClearScope, options?: { memberId?: MemberId; resetMembersToDefault?: boolean }) => {
+      let nextSnapshot: WorkspaceState = stateRef.current;
       setState((prev) => {
         let next: WorkspaceState;
         if (scope === 'member-availability' && options?.memberId) {
@@ -584,21 +727,68 @@ export function usePortableWorkspace(
             version: prev.version + 1,
           };
         }
+        nextSnapshot = next;
         saveLocalWorkspace(next);
         broadcastTabSync(next);
         return next;
       });
 
-      sendWs({
-        type: 'workspace:clear',
-        roomId: safeRoomId,
-        weekStart: safeWeek,
-        scope,
-        memberId: options?.memberId,
-        resetMembersToDefault: options?.resetMembersToDefault,
-      });
+      if (scope === 'member-availability' && options?.memberId) {
+        const dotFields: Record<string, unknown> = {};
+        for (const day of DAYS) {
+          for (const slot of TIME_SLOTS) {
+            dotFields[`availability.${day.key}.${slot.id}.${options.memberId}`] = false;
+          }
+        }
+        void persistWeekUpdate(dotFields, nextSnapshot);
+      } else if (scope === 'all-availability') {
+        void persistWeekUpdate({ availability: nextSnapshot.availability }, nextSnapshot);
+      } else if (scope === 'approvals') {
+        void persistWeekUpdate({ approvals: nextSnapshot.approvals }, nextSnapshot);
+      } else {
+        void (async () => {
+          const teamRef = doc(db, 'teams', safeRoomId);
+          const weekRef = doc(db, 'teams', safeRoomId, 'weeks', safeWeek);
+          const batch = writeBatch(db);
+          if (options?.resetMembersToDefault) {
+            const teamSnap = await getDoc(teamRef);
+            if (teamSnap.exists()) {
+              batch.update(teamRef, {
+                members: nextSnapshot.members,
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              batch.set(teamRef, {
+                roomId: safeRoomId,
+                teamName: nextSnapshot.teamName,
+                members: nextSnapshot.members,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+          const weekSnap = await getDoc(weekRef);
+          if (weekSnap.exists()) {
+            batch.update(weekRef, {
+              availability: nextSnapshot.availability,
+              approvals: nextSnapshot.approvals,
+              version: increment(1),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(weekRef, {
+              roomId: safeRoomId,
+              weekStart: safeWeek,
+              availability: nextSnapshot.availability,
+              approvals: nextSnapshot.approvals,
+              version: Math.max(1, nextSnapshot.version),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        })();
+      }
     },
-    [safeRoomId, safeWeek, broadcastTabSync, sendWs]
+    [safeRoomId, safeWeek, broadcastTabSync, persistWeekUpdate]
   );
 
   const createNewTeam = useCallback(
@@ -609,33 +799,38 @@ export function usePortableWorkspace(
       const initial = createInitialWorkspaceState(newRoomId, safeWeek, cleanName, members);
       saveLocalWorkspace(initial);
 
-      // If Node server is available, register team there too
-      if (syncMode === 'server-connected' || syncMode === 'server-connecting') {
-        try {
-          await fetch('/api/teams', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              roomId: newRoomId,
-              teamName: cleanName,
-              memberCount,
-              weekStart: safeWeek,
-            }),
-          });
-        } catch {
-          // already saved in localStorage
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'teams', newRoomId), {
+          roomId: newRoomId,
+          teamName: cleanName,
+          members,
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'teams', newRoomId, 'weeks', safeWeek), {
+          roomId: newRoomId,
+          weekStart: safeWeek,
+          availability: initial.availability,
+          approvals: initial.approvals,
+          version: 1,
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('Missing or insufficient permissions')) {
+          handleFirestoreError(err, OperationType.WRITE, `teams/${newRoomId}`);
         }
       }
 
       return { roomId: newRoomId, teamName: cleanName };
     },
-    [safeWeek, syncMode]
+    [safeWeek]
   );
 
   return {
     state,
     syncMode,
-    presenceClients,
+    syncError,
     importedSnapshotNotice,
     dismissSnapshotNotice: () => setImportedSnapshotNotice(false),
     toggleAvailability,

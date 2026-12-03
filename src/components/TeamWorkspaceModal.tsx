@@ -1,8 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, FolderPlus, Layers, Loader2, LogIn, Pencil, Share2, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  Copy,
+  FolderPlus,
+  Layers,
+  Loader2,
+  LogIn,
+  Pencil,
+  Share2,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { buildTeamRoomLink, buildTeamSnapshotLink } from '../lib/shareSnapshot.ts';
 import { MAX_MEMBERS, MIN_MEMBERS, sanitizeRoomId } from '../shared/schedule.ts';
-import type { WorkspaceState } from '../shared/schedule.ts';
+import type { ClearScope, WorkspaceState } from '../shared/schedule.ts';
 
 export interface SavedTeamBookmark {
   roomId: string;
@@ -21,6 +33,7 @@ interface TeamWorkspaceModalProps {
     memberCount: number
   ) => Promise<{ roomId: string; teamName: string; initialState: WorkspaceState }>;
   onCreatedNewTeam: (roomId: string, teamName: string) => void;
+  onRequestClear: (scope: ClearScope) => void;
 }
 
 function extractTeamId(input: string): string | null {
@@ -47,6 +60,7 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
   onRenameCurrentTeam,
   onCreateTeam,
   onCreatedNewTeam,
+  onRequestClear,
 }) => {
   const [newTeamName, setNewTeamName] = useState('');
   const [newMemberCount, setNewMemberCount] = useState(3);
@@ -57,7 +71,7 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
     url: string;
   } | null>(null);
   const [copiedCreated, setCopiedCreated] = useState(false);
-  const [copiedCurrentType, setCopiedCurrentType] = useState<'snapshot' | 'room' | null>(null);
+  const [copiedCurrentType, setCopiedCurrentType] = useState<'room' | 'snapshot' | null>(null);
 
   const [renameValue, setRenameValue] = useState(currentState.teamName);
   const [joinInput, setJoinInput] = useState('');
@@ -69,12 +83,12 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
 
   if (!isOpen) return null;
 
-  const currentSnapshotUrl = buildTeamSnapshotLink(currentState);
   const currentRoomUrl = buildTeamRoomLink(currentState.roomId, currentState.weekStart);
+  const currentSnapshotUrl = buildTeamSnapshotLink(currentState);
 
-  const handleCopyCurrent = async (mode: 'snapshot' | 'room') => {
+  const handleCopyCurrent = async (mode: 'room' | 'snapshot') => {
     setErrorText(null);
-    const targetUrl = mode === 'snapshot' ? currentSnapshotUrl : currentRoomUrl;
+    const targetUrl = mode === 'room' ? currentRoomUrl : currentSnapshotUrl;
     try {
       await navigator.clipboard.writeText(targetUrl);
       setCopiedCurrentType(mode);
@@ -91,7 +105,7 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
     setCreating(true);
     try {
       const data = await onCreateTeam(name, newMemberCount);
-      const url = buildTeamSnapshotLink(data.initialState);
+      const url = buildTeamRoomLink(data.roomId, data.initialState.weekStart);
       setCreatedShareLink({
         roomId: data.roomId,
         teamName: data.teamName,
@@ -161,10 +175,10 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
               id="team-workspace-title"
               className="font-display text-lg font-semibold text-slate-900"
             >
-              จัดการห้องทีมและแชร์ลิงก์ (ข้อมูลแยกอิสระต่อทีม)
+              จัดการห้องทีมและแชร์ลิงก์ (ซิงค์เรียลไทม์แยกแต่ละทีม)
             </h2>
             <p className="mt-1 text-xs text-slate-600">
-              บันทึกข้อมูลอัตโนมัติในเบราว์เซอร์จนกว่าจะกดล้าง และสามารถคัดลอกลิงก์ส่งให้ทีมอื่นใช้งานได้ทันทีโดยไม่ต้องล็อกอิน
+              ข้อมูลทุกทีมถูกซิงค์แบบเรียลไทม์และบันทึกไว้อัตโนมัติโดยไม่ต้องล็อกอิน ส่งลิงก์ห้องให้สมาชิกทุกคนแก้ไขร่วมกันได้ทันที
             </p>
           </div>
           <button
@@ -191,39 +205,39 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
               <span>คัดลอกลิงก์ของทีมปัจจุบัน ({currentState.teamName})</span>
             </div>
             <p className="mt-1 text-xs text-slate-600">
-              ลิงก์พร้อมข้อมูลล่าสุดจะนำข้อมูลตารางเวลาและสถานะอนุมัติของสัปดาห์นี้ติดไปด้วย เมื่อเปิดบนเครื่องอื่นจะบันทึกไว้ให้อัตโนมัติ
+              ส่งลิงก์ห้องเรียลไทม์ให้สมาชิกหรือผู้อนุมัติเปิดใช้งานพร้อมกันจากทุกเครื่องได้ทันที
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => void handleCopyCurrent('snapshot')}
+                onClick={() => void handleCopyCurrent('room')}
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap shrink-0"
               >
-                {copiedCurrentType === 'snapshot' ? (
+                {copiedCurrentType === 'room' ? (
                   <Check className="h-3.5 w-3.5" />
                 ) : (
-                  <Copy className="h-3.5 w-3.5" />
+                  <Share2 className="h-3.5 w-3.5" />
                 )}
                 <span>
-                  {copiedCurrentType === 'snapshot'
-                    ? 'คัดลอกลิงก์พร้อมข้อมูลแล้ว'
-                    : 'คัดลอกลิงก์พร้อมข้อมูลล่าสุด'}
+                  {copiedCurrentType === 'room'
+                    ? 'คัดลอกลิงก์เรียลไทม์แล้ว'
+                    : 'คัดลอกลิงก์ทีมนี้ (ซิงค์เรียลไทม์)'}
                 </span>
               </button>
               <button
                 type="button"
-                onClick={() => void handleCopyCurrent('room')}
+                onClick={() => void handleCopyCurrent('snapshot')}
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
               >
-                {copiedCurrentType === 'room' ? (
+                {copiedCurrentType === 'snapshot' ? (
                   <Check className="h-3.5 w-3.5 text-emerald-600" />
                 ) : (
                   <Copy className="h-3.5 w-3.5 text-slate-500" />
                 )}
                 <span>
-                  {copiedCurrentType === 'room'
-                    ? 'คัดลอกลิงก์ห้องแล้ว'
-                    : 'คัดลอกลิงก์ห้องเปล่า (รหัสห้องอย่างเดียว)'}
+                  {copiedCurrentType === 'snapshot'
+                    ? 'คัดลอกลิงก์สำรองแล้ว'
+                    : 'คัดลอกลิงก์สำรองข้อมูล (#s)'}
                 </span>
               </button>
             </div>
@@ -381,7 +395,7 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
                   <span>เปิดห้องทีมจากรหัสหรือลิงก์</span>
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
-                  วางลิงก์ทีมหรือรหัสห้องที่ได้รับมา เพื่อเปิดดูหรือลงเวลาว่างของทีมนั้น
+                  วางลิงก์ทีมหรือรหัสห้องที่ได้รับมา เพื่อเข้าไปกรอกเวลาว่างของทีมนั้นแบบเรียลไทม์
                 </p>
                 <input
                   type="text"
@@ -399,6 +413,30 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
               </button>
             </form>
           </div>
+
+          {/* Hidden / Tucked-Away Clear-All Section to prevent accidental clicks */}
+          <details className="rounded-lg border border-slate-200 bg-slate-50/80 p-3.5">
+            <summary className="flex cursor-pointer list-none items-center justify-between text-xs font-medium text-slate-600 hover:text-slate-900">
+              <span>ตัวเลือกขั้นสูง: ล้างข้อมูลทั้งหมดของสัปดาห์นี้</span>
+              <ChevronDown className="h-4 w-4 text-slate-400" />
+            </summary>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-3">
+              <p className="text-xs text-slate-600">
+                ใช้เมื่อต้องการรีเซ็ตตารางเวลาว่างและสถานะอนุมัติทั้งหมดของทีมนี้ในสัปดาห์ที่เลือกกลับเป็นค่าเริ่มต้น
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onRequestClear('all');
+                }}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>ล้างข้อมูลทั้งหมด</span>
+              </button>
+            </div>
+          </details>
         </div>
       </div>
     </div>

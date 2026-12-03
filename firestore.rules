@@ -1,0 +1,102 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 3
+        && id.size() <= 80
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidWeekId(weekStart) {
+      return weekStart is string
+        && weekStart.size() == 10
+        && weekStart.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTeam(data) {
+      return data.keys().hasAll(['roomId', 'teamName', 'members', 'updatedAt'])
+        && data.keys().hasOnly(['roomId', 'teamName', 'members', 'updatedAt'])
+        && isValidId(data.roomId)
+        && data.teamName is string
+        && data.teamName.size() >= 1
+        && data.teamName.size() <= 60
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 12
+        && data.members[0] is map
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWeek(data) {
+      return data.keys().hasAll(['roomId', 'weekStart', 'availability', 'approvals', 'version', 'updatedAt'])
+        && data.keys().hasOnly(['roomId', 'weekStart', 'availability', 'approvals', 'version', 'updatedAt'])
+        && isValidId(data.roomId)
+        && isValidWeekId(data.weekStart)
+        && data.availability is map
+        && data.availability.keys().hasOnly(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'])
+        && data.approvals is map
+        && data.approvals.keys().hasOnly(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'])
+        && data.version is int
+        && data.version >= 1
+        && data.updatedAt is timestamp;
+    }
+
+    // Connection health check document (read-only single doc)
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Link-shared team rooms: listing is disabled to prevent scraping; direct get/write requires valid room ID & strict schema
+    match /teams/{roomId} {
+      allow get: if isValidId(roomId);
+      allow list: if false;
+      allow create: if isValidId(roomId)
+        && isValidTeam(incoming())
+        && incoming().roomId == roomId
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(roomId)
+        && isValidTeam(incoming())
+        && incoming().roomId == existing().roomId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['teamName', 'members', 'updatedAt']);
+      allow delete: if false;
+
+      match /weeks/{weekStart} {
+        allow get: if isValidId(roomId) && isValidWeekId(weekStart);
+        allow list: if false;
+        allow create: if isValidId(roomId)
+          && isValidWeekId(weekStart)
+          && isValidWeek(incoming())
+          && incoming().roomId == roomId
+          && incoming().weekStart == weekStart
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/teams/$(roomId));
+        allow update: if isValidId(roomId)
+          && isValidWeekId(weekStart)
+          && isValidWeek(incoming())
+          && incoming().roomId == existing().roomId
+          && incoming().weekStart == existing().weekStart
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/teams/$(roomId))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['availability', 'approvals', 'version', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+  }
+}
